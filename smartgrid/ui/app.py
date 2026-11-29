@@ -723,7 +723,7 @@ class DesktopUI:
         rect=(live(window.ref.hwnd) if live else None) or window.rect
         stable=rect==self._frame_rect
         self._frame_rect=rect
-        if not stable or self.bridge.pending or controller._interacting:
+        if not stable or self.bridge.pending or controller._interacting or controller._placing:
             self.focus_frame.hide()
             return
         logical=self._logical(display.id,rect)

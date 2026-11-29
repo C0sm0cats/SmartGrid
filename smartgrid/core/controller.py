@@ -102,6 +102,9 @@ class Controller:
         self._interaction_started = {}
         self._placed_at = {}
         self._interacting = set()
+        # A swap is being placed: its arrows already describe the new tile
+        # while the window still stands in the old one, so none are drawn.
+        self._placing = False
         # Floating or unmanaged windows moved by the user: no rescan until released.
         self._free_moving = set()
         self._move_origins = {}
@@ -2391,8 +2394,12 @@ class Controller:
         label = ('Swap · ' + (app.name if app else app_display_name(other.app_id))) if other and other.window_id else 'Move here'
         # Source and target guides with a label, 360 ms.
         self.swap_event = (window.display_id, rects[index], rects[target], label, time.monotonic())
-        profile.assignments[index], profile.assignments[target] = profile.assignments[target], profile.assignments[index]
-        self._apply_profile(profile)
+        self._placing = True
+        try:
+            profile.assignments[index], profile.assignments[target] = profile.assignments[target], profile.assignments[index]
+            self._apply_profile(profile)
+        finally:
+            self._placing = False
         self.backend.focus(self._swap_hwnd)
         self._notify()
 

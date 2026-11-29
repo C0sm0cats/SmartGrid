@@ -2053,6 +2053,20 @@ class SwapArrowTests(unittest.TestCase):
             controller.swap_direction('right')
             self.assertEqual([a.window_id for a in controller.profile('d1',0).assignments],[2,1,3,4])
 
+    def test_no_swap_arrow_is_drawn_while_the_swapped_windows_are_placed(self):
+        # The new tile's arrows must never be drawn on the old window rect.
+        with tempfile.TemporaryDirectory() as directory:
+            display=Display('d1','D',Rect(0,0,1920,1080),primary=True)
+            backend=FakeBackend([display],[record(i) for i in range(1,5)],[])
+            controller=Controller(backend,Repository(directory));controller.start()
+            seen=[];place=backend.place
+            def spy(hwnd,rect,*args,**kwargs):
+                seen.append(controller._placing);return place(hwnd,rect,*args,**kwargs)
+            backend.place=spy
+            backend.foreground_hwnd=1;controller.begin_swap();controller.swap_direction('down')
+            self.assertTrue(seen);self.assertTrue(all(seen))
+            self.assertFalse(controller._placing)
+
     def test_every_arrow_key_target_has_an_arrow(self):
         from smartgrid.core.geometry import auto_preset, capacity, resolve_layout, edge_neighbors, swap_neighbor
         for count in range(2,10):
