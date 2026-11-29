@@ -137,8 +137,9 @@ class TileCard(QAbstractButton):
         if dashed: pen.setStyle(Qt.PenStyle.DashLine)
         painter.setPen(pen); painter.setBrush(QColor(fill))
         painter.drawRoundedRect(QRectF(self.rect()).adjusted(1.5, 1.5, -1.5, -1.5), 12, 12)
-        if self.hasFocus() and not self.is_selected:
-            painter.setPen(QPen(QColor('#8ce8c3'), 1, Qt.PenStyle.DotLine)); painter.setBrush(Qt.BrushStyle.NoBrush)
+        if self.hasFocus():
+            # On the selected tile too, in white over its selection colour.
+            painter.setPen(QPen(QColor('#ffffff' if self.is_selected else '#8ce8c3'), 1, Qt.PenStyle.DotLine)); painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRoundedRect(QRectF(self.rect()).adjusted(5, 5, -5, -5), 9, 9)
         w, h = self.width(), self.height()
         number = f'{self.index + 1:02d}'

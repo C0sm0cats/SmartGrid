@@ -132,6 +132,7 @@ class Preferences(QDialog):
             self.hotkeys[action]=edit
             shortcuts.addRow(HOTKEY_LABELS.get(action,action),edit)
             edit.keySequenceChanged.connect(self._changed)
+            edit.recordingChanged.connect(lambda recording:self.bridge.submit('suspend_hotkeys',recording))
         self.conflicts=QLabel();self.conflicts.setWordWrap(True);self.conflicts.setProperty('error',True)
         shortcuts.addRow(self.conflicts)
         self._group(main,'Three spaces, per display','SmartGrid parks inactive-space windows by minimizing them. Stopping restores your windows. Windows virtual desktops remain separate. Configure other tilers to avoid competing shortcuts and placements.')
@@ -557,6 +558,18 @@ class Preferences(QDialog):
                   for i in range(self.rules.topLevelItemCount())
                   for j in range(self.rules.topLevelItem(i).childCount())
                   if self.rules.topLevelItem(i).child(j).isExpanded()}
+        # The row being edited: found again below, wherever its application
+        # is listed then, so that it stays in view with the keyboard on it.
+        current=self.rules.currentItem();anchor=None
+        # A row edited through its own control (handle position): that row.
+        control=self.focusWidget()
+        if control is not None and not self.rules.viewport().isAncestorOf(control): control=None
+        if control is not None:
+            current=self.rules.itemAt(control.mapTo(self.rules.viewport(),control.rect().center())) or current
+        if current is not None and current.parent() is not None:
+            app_item=current if current.parent().parent() is None else current.parent()
+            anchor=(app_item.data(0,Qt.ItemDataRole.UserRole),app_item.indexOfChild(current))
+        scroll=self.rules.verticalScrollBar().value()
         overlays=[]
         with QSignalBlocker(self.rules):
             self.rules.clear();configured=QTreeWidgetItem(['Configured applications']);available=QTreeWidgetItem(['Other applications'])
@@ -586,6 +599,14 @@ class Preferences(QDialog):
             for group in (configured,available):
                 group.setText(0,group.text(0)+f' · {group.childCount()}');group.setExpanded(True);group.setHidden(not group.childCount())
             if not configured.childCount() and not available.childCount(): self.rules.addTopLevelItem(QTreeWidgetItem(['No matching applications']))
+            self.rules.verticalScrollBar().setValue(scroll)
+            for group in (configured,available):
+                for index in range(group.childCount()):
+                    item=group.child(index)
+                    if anchor and item.data(0,Qt.ItemDataRole.UserRole)==anchor[0]:
+                        row=item.child(anchor[1]) if 0<=anchor[1]<item.childCount() else item
+                        self.rules.setCurrentItem(row);self.rules.scrollToItem(row)
+                        if control is not None and self.rules.itemWidget(row,1): self.rules.itemWidget(row,1).setFocus()
         with QSignalBlocker(self.overlay_apps):
             self.overlay_apps.clear()
             for name,app,app_id in overlays:

@@ -9,6 +9,10 @@ FLAGS = (Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint | Qt.WindowType.
 # ordinary windows, where it is while held), below always-on-top windows.
 GESTURE_FLAGS = FLAGS & ~Qt.WindowType.WindowStaysOnTopHint
 SURFACE = QColor(24, 30, 37, 237)
+# Pinned-tile cards sit on the wallpaper: nearly opaque, so that their text
+# stays readable on a light one.
+CARD_FILL, CARD_HOVER = QColor(27, 38, 43, 217), QColor(37, 68, 53, 230)
+CARD_NAME, CARD_STATE = QColor('#edf4ef'), QColor('#9bd6aa')
 
 
 class Overlay(QWidget):
@@ -136,11 +140,12 @@ class PinPlaceholder(Overlay):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setOpacity(1 if self.actionable else .55)
         hover = self.hover and self.actionable
         painter.setPen(QPen(QColor('#74bf8e') if hover else QColor(116, 191, 142, 140), 1))
-        painter.setBrush(QColor(37, 68, 53, 189) if hover else QColor(27, 38, 43, 133))
+        painter.setBrush(CARD_HOVER if hover else CARD_FILL)
         painter.drawRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), 12, 12)
+        # Only the content is dimmed: the fill keeps it readable.
+        painter.setOpacity(1 if self.actionable else .7)
         compact = self.height() < 110 or self.width() < 150
         icon = 0 if self.height() < 60 else 20 if compact else 32
         text_height = (14 + 12) if not compact else (12 + 10)
@@ -148,10 +153,10 @@ class PinPlaceholder(Overlay):
         if icon and self.icon:
             self.icon.paint(painter, round((self.width() - icon) / 2), round(top), icon, icon)
         y = top + icon + (6 if icon else 0)
-        painter.setPen(QColor('#edf4ef')); painter.setFont(self.font(8 if compact else 9))
+        painter.setPen(CARD_NAME); painter.setFont(self.font(8 if compact else 9))
         name = painter.fontMetrics().elidedText(self.name, Qt.TextElideMode.ElideRight, max(20, self.width() - 16))
         painter.drawText(QRectF(8, y, self.width() - 16, 16), Qt.AlignmentFlag.AlignCenter, name)
-        painter.setPen(QColor('#9bd6aa')); painter.setFont(self.font(6 if compact else 7))
+        painter.setPen(CARD_STATE); painter.setFont(self.font(6 if compact else 7))
         painter.drawText(QRectF(8, y + (14 if compact else 18), self.width() - 16, 12), Qt.AlignmentFlag.AlignCenter, self.state)
 
 

@@ -1,9 +1,9 @@
 """SmartGrid Studio: independent current drafts and durable template editing."""
 from copy import deepcopy
 from uuid import uuid4
-from PySide6.QtCore import Qt, Signal, QSignalBlocker, QSize, QTimer, QPoint
+from PySide6.QtCore import Qt, Signal, QSignalBlocker, QSize, QTimer, QPoint, QEvent
 from PySide6.QtGui import QAction, QKeySequence
-from PySide6.QtWidgets import (QMainWindow,QWidget,QVBoxLayout,QHBoxLayout,QLabel,QPushButton,QToolButton,
+from PySide6.QtWidgets import (QApplication,QMainWindow,QWidget,QVBoxLayout,QHBoxLayout,QLabel,QPushButton,QToolButton,
     QComboBox,QSplitter,QScrollArea,QStackedWidget,QGroupBox,QFormLayout,QDoubleSpinBox,QCheckBox,QMenu,QInputDialog,
     QMessageBox,QFileDialog,QDialog,QDialogButtonBox,QTreeWidget,QTreeWidgetItem,QLineEdit,QGridLayout,QListWidget,QListWidgetItem)
 from smartgrid.core.models import Assignment,SpaceProfile,Tile,Rect,app_display_name
@@ -692,12 +692,26 @@ class Studio(QMainWindow):
             # Keep room for the header, controls and footer on small screens.
             wanted=min(wanted,max(160,screen.height()-420))
         self.canvas.setMinimumHeight(wanted)
-        need=self.sizeHint().height()
+        need=self._needed_height()
+        if screen is not None and need>screen.height()-24:
+            # The rest of the Studio takes more than estimated (the split,
+            # merge and percent rows of a custom layout): the grid gives the
+            # difference back, so that the footer buttons stay on the screen.
+            wanted=max(120,wanted-(need-(screen.height()-24)))
+            self.canvas.setMinimumHeight(wanted)
+            need=self._needed_height()
         if screen is not None and need>self.height():
             height=min(need,screen.height()-24)
             self.resize(self.width(),height)
             if self.geometry().bottom()>screen.bottom():
                 self.move(self.x(),max(screen.top()+12,screen.bottom()-height-12))
+
+    def _needed_height(self):
+        """The height the Studio asks for now: a size hint only follows a
+        change of the grid or of a row one layout request per level later."""
+        for _ in range(3):
+            QApplication.sendPostedEvents(None,QEvent.Type.LayoutRequest)
+        return self.sizeHint().height()
 
     def _close_or_back(self):
         self.close()
@@ -897,10 +911,15 @@ class Studio(QMainWindow):
         self.merge_button.setText('Cancel merge' if self.merge_candidates else 'Merge tiles')
         self.merge_button.setEnabled(bool(neighbors) or bool(self.merge_candidates))
         pending=getattr(self,'_merge_pending',None)
+        rows=(self.merge_choice,self.merge_hint,self.geometry_row)
+        shown=[row.isVisibleTo(self) for row in rows]
         self.merge_choice.setVisible(bool(pending))
         self.merge_hint.setVisible(bool(self.merge_candidates) and not pending)
         self.merge_hint.setText(f'Click an orange tile to merge it with tile {index+1}.')
         self.geometry_row.setVisible(bool(tile) and not self.merge_candidates and not pending)
+        if shown!=[row.isVisibleTo(self) for row in rows]:
+            # These rows take room from the grid on a small screen.
+            QTimer.singleShot(0,self._fit_canvas)
         if tile:
             fixed={'x':tile.x<=1e-9,'y':tile.y<=1e-9,'width':tile.width>=1-1e-9,'height':tile.height>=1-1e-9}
             for key,field in self.geometry_fields.items():

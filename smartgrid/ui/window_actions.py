@@ -1,9 +1,9 @@
 """Nonactivating focused-window palette with four actions.
 
 A 28×40 handle with a chevron sits on an edge of the focused window (left
-unless its application chose another, see core.window_actions); hovering or
-clicking it reveals the 44×176 palette, which returns to the handle after
-1.6 s, or 350 ms after the pointer leaves it. On the top or bottom edge both
+unless its application chose another, see core.window_actions); clicking it,
+or resting the pointer on it for 300 ms, reveals the 44×176 palette, which
+returns to the handle after 1.6 s, or 350 ms after the pointer leaves it. On the top or bottom edge both
 are laid out horizontally.
 """
 from PySide6.QtCore import Qt, Signal, QTimer, QPropertyAnimation, QPointF, QRectF
@@ -15,6 +15,9 @@ from smartgrid.core.window_actions import horizontal, lighten, tooltip_placement
 FLAGS = (Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint |
          Qt.WindowType.WindowDoesNotAcceptFocus)
 SURFACE = QColor(27, 36, 45, 245)
+# The palette opens under the pointer: a pointer merely crossing the handle
+# must not find a button there for its next click.
+HANDLE_HOVER_MS = 300
 
 
 def _glyph(painter, kind, box, color):
@@ -73,8 +76,10 @@ class ActionButton(QAbstractButton):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        hover = self.underMouse() or self.hasFocus()
+        hover = self.isEnabled() and (self.underMouse() or self.hasFocus())
         color = QColor('#d5e0e3')
+        if not self.isEnabled():
+            painter.setOpacity(.45)
         if self.selected:
             fill = QColor(self.accent); fill.setAlphaF(.24)
             painter.setPen(Qt.PenStyle.NoPen); painter.setBrush(fill)
@@ -88,6 +93,7 @@ class ActionButton(QAbstractButton):
 
 class ActionHandle(QAbstractButton):
     entered = Signal()
+    left = Signal()
 
     def __init__(self):
         super().__init__()
@@ -108,7 +114,7 @@ class ActionHandle(QAbstractButton):
         self.entered.emit(); self.update(); super().enterEvent(event)
 
     def leaveEvent(self, event):
-        self.update(); super().leaveEvent(event)
+        self.left.emit(); self.update(); super().leaveEvent(event)
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -150,18 +156,25 @@ class WindowActions(QWidget):
         self.tip.setStyleSheet('QLabel { background: rgba(24,30,37,245); border: 1px solid #55636b; border-radius: 8px;'
                                ' padding: 6px 9px; color: #f0f4f6; font-size: 11px; font-weight: bold; }')
         self.handle = ActionHandle()
-        self.handle.entered.connect(self.reveal); self.handle.clicked.connect(self.reveal)
+        self.hover_timer = QTimer(self); self.hover_timer.setSingleShot(True); self.hover_timer.setInterval(HANDLE_HOVER_MS)
+        self.hover_timer.timeout.connect(self.reveal)
+        self.handle.entered.connect(self.hover_timer.start); self.handle.left.connect(self.hover_timer.stop)
+        self.handle.clicked.connect(self.reveal)
         self.hide_timer = QTimer(self); self.hide_timer.setSingleShot(True)
         self.hide_timer.timeout.connect(self.collapse)
         self.fade = QPropertyAnimation(self, b'windowOpacity', self)
         self.handle_fade = QPropertyAnimation(self.handle, b'windowOpacity', self)
         self.duration = 140
 
-    def set_state(self, floating, maximized):
+    def set_state(self, floating, maximized, always_floating=False):
+        """always_floating: kept out of the grid by an application rule, so
+        there is nothing to toggle."""
         float_button, max_button = self.buttons['float'], self.buttons['maximize']
         float_button.kind = 'tile' if floating else 'float'
         float_button.selected = floating
-        float_button.tooltip = 'Tile window' if floating else 'Float window'
+        float_button.setEnabled(not always_floating)
+        float_button.tooltip = ('Always floating (app rule)' if always_floating else
+                                'Tile window' if floating else 'Float window')
         max_button.kind = 'restore' if maximized else 'maximize'
         max_button.tooltip = 'Restore window' if maximized else 'Maximize window'
         for button in (float_button, max_button):
@@ -193,6 +206,7 @@ class WindowActions(QWidget):
             self.handle.setWindowOpacity(1.0); self.handle.show()
 
     def reveal(self):
+        self.hover_timer.stop()
         self.handle.hide()
         appearing = not self.isVisible()
         self.fade.stop()
@@ -226,7 +240,7 @@ class WindowActions(QWidget):
         self.tip.hide(); self.hide_timer.start(350); super().leaveEvent(event)
 
     def dismiss(self):
-        self.hide_timer.stop(); self.handle.setProperty('available', False)
+        self.hover_timer.stop(); self.hide_timer.stop(); self.handle.setProperty('available', False)
         self.handle.hide(); self.tip.hide(); self.hide()
 
     def paintEvent(self, event):

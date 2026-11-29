@@ -236,7 +236,7 @@ class DesktopUI:
         hwnd=foreground.hwnd if foreground else controller.backend.foreground()
         window=next((w for w in controller.windows if w.ref.hwnd==hwnd),None)
         usable=bool(controller.running and window and window.eligible and window.state=='normal')
-        self.float_action.setEnabled(usable)
+        self.float_action.setEnabled(usable and not controller.always_floating(window))
         occupants=[a for a in controller.profile(window.display_id,controller.active_spaces.get(window.display_id,0)).assignments if a and a.window_id] if usable else []
         self.swap_action.setEnabled(usable and not window.floating and len(occupants)>1)
         self.undo_action.setEnabled(controller.running and controller.history.can_undo)
@@ -683,7 +683,7 @@ class DesktopUI:
             rect=self._logical(display.id,(live(selected.ref.hwnd) if live else None) or selected.rect)
             self.window_actions.set_style(*action_style(selected.app_id,controller.settings))
             self._place_window_actions(rect,screen.availableGeometry())
-            self.window_actions.set_state(selected.floating,selected.state=='maximized')
+            self.window_actions.set_state(selected.floating,selected.state=='maximized',controller.always_floating(selected))
             self.window_actions.set_accent(controller.focus_color)
             self.window_actions.duration=controller.settings.visual_duration(140)
             self.action_reference=selected.ref

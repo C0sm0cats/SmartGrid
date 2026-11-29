@@ -1579,6 +1579,8 @@ class ControllerReviewTests(unittest.TestCase):
     def test_undo_after_close_does_not_reinject_dead_window_references(self):
         controller,backend = self.make([record(1),record(2)])
         controller.start()
+        # Out of its tile: Arrange has something to put back, and to undo.
+        backend.windows[2]=replace(backend.windows[2],rect=Rect(5,5,300,300))
         controller.arrange('d1')
         backend.remove_window(1)
         controller.refresh(auto=False)
@@ -3121,3 +3123,247 @@ class SlotGuardTests(unittest.TestCase):
             grow();controller._guard_slots(only=1)
             fixed=controller._guard_fixed[1][-1]
             self.assertAlmostEqual(controller._guard_recheck,fixed+.03,places=3)
+
+
+class SettingsAndHistoryTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary=tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+
+    def make(self, windows, displays=1, apps=()):
+        shown=[Display('d1','Primary',Rect(0,0,1920,1080),primary=True),
+               Display('d2','Secondary',Rect(1920,0,1600,900))][:displays]
+        backend=FakeBackend(shown,windows,apps)
+        return Controller(backend,Repository(self.temporary.name)),backend
+
+    def occupants(self, controller, display='d1', space=0):
+        return [a.window_id if a else None for a in controller.profile(display,space).assignments]
+
+    def test_closing_keeps_the_gap_when_close_gaps_is_off(self):
+        """Close gaps when minimizing stays on: it must not fill the gap of a closed window."""
+        controller,backend=self.make([record(i,f'app{i}') for i in range(1,5)])
+        controller.update_settings(replace(controller.settings,compact_close=False))
+        self.assertTrue(controller.settings.compact_minimize)
+        controller.start()
+        kept={h:backend.windows[h].rect for h in (2,3,4)}
+        backend.remove_window(1);controller.refresh()
+        self.assertEqual(self.occupants(controller),[None,2,3,4])
+        self.assertEqual({h:backend.windows[h].rect for h in (2,3,4)},kept)
+        # A new window takes the gap.
+        backend.add_window('new',hwnd=9);controller.refresh()
+        self.assertEqual(self.occupants(controller),[9,2,3,4])
+        # Minimizing still closes its own gap.
+        backend.windows[2]=replace(backend.windows[2],state='minimized');controller.refresh()
+        self.assertEqual(self.occupants(controller),[9,3,4])
+
+    def test_closing_fills_the_gap_when_close_gaps_is_on(self):
+        controller,backend=self.make([record(i,f'app{i}') for i in range(1,5)])
+        controller.start()
+        backend.remove_window(1);controller.refresh()
+        self.assertEqual(self.occupants(controller),[2,3,4])
+
+    def archive(self, templates=(), profiles=()):
+        path=Path(self.temporary.name)/'archive.json'
+        path.write_text(json.dumps({'format':'smartgrid-layouts','version':1,
+            'templates':[asdict(t) for t in templates],'profiles':[asdict(p) for p in profiles]}))
+        return path
+
+    def test_undo_after_an_import_keeps_the_imported_profiles(self):
+        controller,backend=self.make([record(1),record(2)])
+        controller.start()
+        backend.windows[2]=replace(backend.windows[2],rect=Rect(5,5,300,300))
+        controller.arrange('d1')
+        self.assertTrue(controller.history.can_undo)
+        imported=SpaceProfile('d1',2,'2x2',assignments=[Assignment('app')])
+        report=controller.import_archive(self.archive(profiles=[imported]))
+        self.assertEqual(report['profiles_added'],1)
+        controller.undo()
+        self.assertEqual(controller.profiles[('d1',2)].preset,'2x2')
+        self.assertEqual(Repository(self.temporary.name).load_layouts()[1][('d1',2)].preset,'2x2')
+        # Layouts alone change nothing Undo puts back: the history is kept.
+        controller.arrange('d1');backend.windows[2]=replace(backend.windows[2],rect=Rect(5,5,300,300));controller.arrange('d1')
+        controller.import_archive(self.archive(templates=[LayoutTemplate('one','One','2x2')]))
+        self.assertTrue(controller.history.can_undo)
+
+    def test_importing_the_same_backup_again_adds_no_copy(self):
+        controller,backend=self.make([record(1)])
+        controller.save_profile_template('Work',SpaceProfile('d1',0,'2x2',assignments=[Assignment('app')]))
+        backup=Path(self.temporary.name)/'backup.json'
+        controller.export_archive(backup)
+        for _ in range(3):
+            report=controller.import_archive(backup)
+            self.assertEqual((report['added'],report['skipped']),(0,1))
+        self.assertEqual([t.name for t in controller.templates],['Work'])
+        # The same name with other content is renamed once, then recognized
+        # under the name and the id the first import gave it.
+        other=self.archive(templates=[LayoutTemplate(controller.templates[0].id,'work','3x2')])
+        self.assertEqual(controller.import_archive(other)['added'],1)
+        for _ in range(2):
+            self.assertEqual(controller.import_archive(other)['added'],0)
+        self.assertEqual([t.name for t in controller.templates],['Work','work (imported)'])
+        self.assertEqual(len({t.id for t in controller.templates}),2)
+        # A long name is shortened for its suffix and still recognized.
+        long=self.archive(templates=[LayoutTemplate('long','N'*60,'2x2'),LayoutTemplate('long2','n'*60,'3x2')])
+        self.assertEqual(controller.import_archive(long)['added'],2)
+        self.assertEqual(controller.import_archive(long)['added'],0)
+        self.assertTrue(all(len(t.name)<=60 for t in controller.templates))
+        # The same content under an unrelated name is another layout.
+        renamed=self.archive(templates=[LayoutTemplate('else','Reading','2x2',assignments=[Assignment('app')])])
+        self.assertEqual(controller.import_archive(renamed)['added'],1)
+
+    def test_a_space_with_more_windows_than_tiles_is_saved_with_its_tiles(self):
+        for preset,tiles,size in [('2x2',[],4),('custom',[Tile('one',0,0,.5,1),Tile('two',.5,0,.5,1)],2)]:
+            with self.subTest(preset=preset):
+                controller,backend=self.make([record(i,f'app{i}') for i in range(1,7)])
+                controller.profiles[('d1',0)]=SpaceProfile('d1',0,preset=preset,tiles=tiles)
+                controller.start()
+                self.assertEqual(len(controller.profile('d1',0).assignments),6)
+                template=controller.save_template(f'Saved {preset}','d1',0)
+                self.assertEqual([a.app_id for a in template.assignments],[f'app{i}' for i in range(1,size+1)])
+                self.assertEqual((template.preset,template.tiles),(preset,tiles))
+                reloaded=Repository(self.temporary.name)
+                self.assertIn(template.id,[t.id for t in reloaded.load_layouts()[0]]);self.assertFalse(reloaded.errors)
+
+    def test_arranging_again_without_a_change_keeps_redo(self):
+        controller,backend=self.make([record(1),record(2)])
+        controller.start()
+        backend.windows[2]=replace(backend.windows[2],rect=Rect(5,5,300,300))
+        controller.arrange('d1')
+        placed=backend.windows[2].rect
+        controller.undo()
+        self.assertEqual(backend.windows[2].rect,Rect(5,5,300,300))
+        self.assertTrue(controller.history.can_redo)
+        undo=controller.history.undo_count
+        # Nothing to arrange on the other display: Redo is still there.
+        controller.redo();controller.undo()
+        backend.windows[2]=replace(backend.windows[2],rect=placed)
+        controller.arrange('d1')
+        self.assertEqual(controller.history.undo_count,undo)
+        self.assertTrue(controller.history.can_redo)
+        # An arrangement that moves a window is undone as before.
+        backend.windows[2]=replace(backend.windows[2],rect=Rect(9,9,300,300))
+        controller.arrange('d1')
+        self.assertEqual(controller.history.undo_count,undo+1)
+        self.assertFalse(controller.history.can_redo)
+        controller.undo()
+        self.assertEqual(backend.windows[2].rect,Rect(9,9,300,300))
+        # Resetting resized proportions is a change too.
+        controller.redo()
+        controller.profile('d1',0).resize_tiles=[Tile('a',0,0,.7,1),Tile('b',.7,0,.3,1)]
+        undo=controller.history.undo_count
+        controller.arrange('d1')
+        self.assertEqual(controller.history.undo_count,undo+1)
+
+    def test_a_window_floating_by_its_app_rule_is_not_toggled(self):
+        controller,backend=self.make([record(1,'tool'),record(2)])
+        controller.update_settings(replace(controller.settings,excluded_apps=['tool']))
+        controller.start()
+        original=backend.windows[1].rect
+        controller.undo();controller.redo();controller.undo()
+        self.assertTrue(controller.always_floating(controller._window(1)))
+        self.assertFalse(controller.always_floating(controller._window(2)))
+        counts=(controller.history.undo_count,controller.history.redo_count)
+        backend.foreground_hwnd=1
+        for _ in range(2):
+            controller.handle_action('float')
+            self.assertEqual(backend.windows[1].rect,original)
+            self.assertNotIn(1,controller._floating)
+            self.assertEqual((controller.history.undo_count,controller.history.redo_count),counts)
+        # Another window still floats and tiles.
+        controller.redo()
+        controller.toggle_float(2);self.assertIn(2,controller._floating)
+        self.assertFalse(controller.always_floating(controller._window(2)))
+        controller.toggle_float(2);self.assertNotIn(2,controller._floating)
+
+    def test_swap_mode_ends_when_another_window_takes_the_keyboard(self):
+        controller,backend=self.make([record(1),record(2),record(3)])
+        controller.start()
+        backend.foreground_hwnd=1;controller.begin_swap()
+        controller.swap_direction('right')
+        swapped=self.occupants(controller)
+        self.assertNotEqual(swapped,[1,2,3])
+        # Its own window keeps swap mode, whatever the event says.
+        controller._handle_event({'type':'foreground','hwnd':3})
+        self.assertIsNotNone(controller._swap_snapshot)
+        # The taskbar or a SmartGrid window too.
+        backend.is_shell_surface=lambda hwnd:hwnd==77
+        backend.foreground_hwnd=77;controller._handle_event({'type':'foreground','hwnd':77})
+        self.assertIsNotNone(controller._swap_snapshot)
+        undo=controller.history.undo_count
+        backend.foreground_hwnd=3;controller._handle_event({'type':'foreground','hwnd':3})
+        self.assertIsNone(controller._swap_snapshot)
+        # The swaps made are kept, and undone in one step.
+        self.assertEqual(self.occupants(controller),swapped)
+        self.assertEqual(controller.history.undo_count,undo+1)
+        controller.swap_direction('left')
+        self.assertEqual(self.occupants(controller),swapped)
+
+    def test_space_shortcuts_stay_on_the_display_just_emptied(self):
+        controller,backend=self.make([record(1),record(3),record(2,display='d2')],displays=2)
+        controller.start()
+        backend.foreground_hwnd=2
+        controller.handle_action('space2')
+        self.assertEqual(controller.active_spaces,{'d1':0,'d2':1})
+        self.assertEqual(backend.windows[2].state,'minimized')
+        # Windows gives the keyboard to a window of the other display.
+        backend.foreground_hwnd=1;controller._handle_event({'type':'foreground','hwnd':1})
+        self.assertEqual(controller.current_display_id(),'d2')
+        controller.handle_action('space1')
+        self.assertEqual(controller.active_spaces,{'d1':0,'d2':0})
+        self.assertEqual(backend.windows[2].state,'normal')
+        # With no window in front either.
+        backend.foreground_hwnd=2;controller.handle_action('space3')
+        backend.foreground_hwnd=0;controller._handle_event({'type':'foreground','hwnd':0})
+        controller.handle_action('space1')
+        self.assertEqual(controller.active_spaces,{'d1':0,'d2':0})
+        # Once the user focuses another window, its display is the target.
+        backend.foreground_hwnd=2;controller.handle_action('space2')
+        backend.foreground_hwnd=1;controller._handle_event({'type':'foreground','hwnd':1})
+        backend.foreground_hwnd=3;controller._handle_event({'type':'foreground','hwnd':3})
+        self.assertEqual(controller.current_display_id(),'d1')
+        controller.handle_action('space3')
+        self.assertEqual(controller.active_spaces,{'d1':2,'d2':1})
+        # A switch asked for another display (tray menu) keeps the keyboard's.
+        backend.foreground_hwnd=0
+        controller.switch_space('d2',0);controller.switch_space('d2',1)
+        self.assertEqual(controller.current_display_id(),'d1')
+
+    def test_an_app_that_cannot_open_is_said_reserved_only_when_pinned(self):
+        for pins,expected in [((False,False),'Could not open: ghost, other.'),
+                              ((True,True),'Could not open: ghost, other. Their tiles remain reserved.'),
+                              ((True,False),'Could not open: ghost, other. Tiles remain reserved for: ghost.')]:
+            with self.subTest(pins=pins):
+                controller,backend=self.make([record(1,'app')])
+                controller.refresh();controller.refresh_apps()
+                controller.templates=[LayoutTemplate('t','T','auto',assignments=[
+                    Assignment('app'),Assignment('ghost',None,pins[0]),Assignment('other',None,pins[1])])]
+                result=controller.restore_template('t','d1',0)
+                self.assertEqual(result.unavailable,['ghost','other'])
+                self.assertEqual(controller.last_error,expected)
+                # As said: only the pinned tiles are still there afterwards.
+                backend.add_window('late');controller.refresh()
+                kept=[a.app_id for a in controller.profile('d1',0).assignments if a and not a.window_id]
+                self.assertEqual(kept,[app for app,pinned in zip(('ghost','other'),pins) if pinned])
+
+    def test_shortcuts_are_suspended_while_one_is_recorded(self):
+        class Hotkeys:
+            def __init__(self): self.calls=[]
+            def register(self, mapping): self.calls.append(('register',dict(mapping)));return {}
+            def unregister(self): self.calls.append(('unregister',))
+            def stop(self): pass
+        controller,backend=self.make([record(1),record(2)])
+        controller.start()
+        hotkeys=controller._hotkeys=Hotkeys()
+        controller.suspend_hotkeys(True)
+        self.assertEqual(hotkeys.calls,[('unregister',)])
+        # A setting saved meanwhile does not bring them back.
+        controller.update_settings(replace(controller.settings,gap=20))
+        self.assertEqual(hotkeys.calls,[('unregister',)])
+        controller.suspend_hotkeys(False)
+        self.assertEqual(hotkeys.calls[-1][0],'register')
+        self.assertEqual(hotkeys.calls[-1][1]['float'],'Ctrl+Alt+F')
+        # Swap mode ends first: its keys would stay taken.
+        backend.foreground_hwnd=1;controller.begin_swap()
+        controller.suspend_hotkeys(True)
+        self.assertIsNone(controller._swap_snapshot)
+        self.assertEqual(hotkeys.calls[-1],('unregister',))

@@ -84,6 +84,7 @@ class Controller:
         self._stop_event = threading.Event()
         self._thread = None
         self._hotkeys = None
+        self._hotkeys_suspended = False
         self._ui_action = None
         self._originals = {}
         self._parked = set()
@@ -174,6 +175,10 @@ class Controller:
         self._raise_check = None
         # The window in front as each space was left.
         self._space_front = {}
+        # The display a space switch emptied under the keyboard: [display,
+        # the window Windows activated instead, when]. Shortcuts keep that
+        # display until the user focuses another window.
+        self._space_target = None
         # The window just raised, when to make sure it is not always on top,
         # and how many more times.
         self._topmost_check = None
@@ -418,6 +423,10 @@ class Controller:
         return bool(excluded_app(name, words) or
                     excluded_window(window.title, window.app_id, window.rect.width, window.rect.height, words))
 
+    def always_floating(self, window):
+        """Kept out of the grid by an application rule, not by the user."""
+        return window.ref.hwnd not in self._floating and self._ruled_out(window)
+
     def _eligible(self, window):
         if not window.eligible or window.ref.hwnd in self._floating:
             return False
@@ -428,7 +437,42 @@ class Controller:
             return False
         return not self._ruled_out(window)
 
+    def _focused_application(self):
+        """The application window holding the keyboard, if any."""
+        hwnd = getattr(self.backend, "foreground", lambda: None)()
+        window = self._window(hwnd)
+        if window and window.eligible and window.state != "minimized" and hwnd not in self._parked:
+            return hwnd
+        return None
+
+    def _focus_moved(self):
+        """The foreground changed, as Windows or the user decided."""
+        foreground = getattr(self.backend, "foreground", lambda: None)()
+        if (self._swap_snapshot is not None and foreground and foreground != self._swap_hwnd
+                and not getattr(self.backend, "is_shell_surface", lambda h: False)(foreground)):
+            # The swap keys are taken from every application: swap mode ends
+            # with the swaps made as soon as the user works elsewhere.
+            self.finish_swap(True)
+        self._kept_display()
+
+    def _kept_display(self):
+        """The display a space switch emptied, while the keyboard is nowhere
+        or on the window Windows activated just after the switch."""
+        target = self._space_target
+        if not target:
+            return None
+        focused = self._focused_application()
+        if focused and target[1] is None and time.monotonic() - target[2] < 1:
+            target[1] = focused
+        if not any(d.id == target[0] for d in self.displays) or (focused and focused != target[1]):
+            self._space_target = None
+            return None
+        return target[0]
+
     def current_display_id(self):
+        kept = self._kept_display()
+        if kept:
+            return kept
         foreground = getattr(self.backend, "foreground", lambda: None)()
         window = self._window(foreground)
         if window and window.eligible and any(d.id==window.display_id for d in self.displays):
@@ -614,7 +658,10 @@ class Controller:
             if auto and self.running and not self.paused and layout_changed and not self._interacting and self._swap_snapshot is None:
                 log.info('Automatic arrangement: closed %s, created %s, replaced %s, states %s',
                          sorted(closed), sorted(created), sorted(replaced), states)
-                self._reflow_all(include_new=True, compact=bool((closed or released) and self.settings.compact_close))
+                # A window closed with "Close gaps when closing" off leaves its
+                # gap: the compaction for minimized windows must not fill it.
+                self._reflow_all(include_new=True, compact=bool((closed or released) and self.settings.compact_close),
+                                 keep_gaps=bool(closed & assigned) and not self.settings.compact_close)
             elif auto and layout_changed:
                 # Said in the log: windows that changed and were not arranged.
                 log.info('No automatic arrangement (closed %s, created %s): %s', sorted(closed), sorted(created),
@@ -1173,6 +1220,7 @@ class Controller:
             if time.monotonic() < self._suppress_events_until and kind not in ("foreground", "destroyed", "display_change"):
                 return
             if kind == "foreground":
+                self._focus_moved()
                 self._update_border()
                 return
             now = time.monotonic()
@@ -1308,6 +1356,7 @@ class Controller:
             self._hidden_by_template.clear()
             self._manual_minimized.clear()
             self._floating.clear()
+            self._space_target = None
             self.running, self.paused = False, False
             self.history.clear()
             self._clear_border()
@@ -1400,7 +1449,7 @@ class Controller:
         profile = self.draft(display_id, space).profile if draft else self.profile(display_id, space)
         return self._profile_rects(profile)
 
-    def _apply_profile(self, profile, include_new=False, launch_missing=False, hide_surplus=False, compact=False, explicit=False, launch_only=None, waiting=None):
+    def _apply_profile(self, profile, include_new=False, launch_missing=False, hide_surplus=False, compact=False, explicit=False, launch_only=None, waiting=None, keep_gaps=False):
         """launch_only: index of the only tile whose application may be launched.
         waiting: launches in progress, given to the empty tiles of their app
         instead of launching it again; those used are removed from the list."""
@@ -1426,7 +1475,7 @@ class Controller:
         # hold the windows; an overflowing custom layout falls back to Auto, which
         # grows, shrinks and compacts like any classic layout.
         custom_fits = profile.preset == "custom" and sum(a is not None for a in assignments) <= len(profile.tiles)
-        if not custom_fits and (compact or (self.settings.compact_minimize and include_new)):
+        if not custom_fits and (compact or (self.settings.compact_minimize and include_new and not keep_gaps)):
             assignments = compact_assignments([
                 None if a and not a.pinned and a.window_id in self._manual_minimized else a
                 for a in assignments])
@@ -1467,6 +1516,8 @@ class Controller:
                 log.exception("Layout subscriber failed")
         if self._live_release:
             self._land_live(assignments, rectangles)
+        # Applications that could not be opened for a pinned tile.
+        reserved = []
         for index, assignment in enumerate(assignments):
             if assignment is None:
                 continue
@@ -1479,6 +1530,8 @@ class Controller:
                     app = next((a for a in self.apps if a.id == assignment.app_id), None)
                     if app is None:
                         result.unavailable.append(assignment.app_id)
+                        if assignment.pinned:
+                            reserved.append(assignment.app_id)
                     else:
                         self._pending[key] = {"app_id": app.id, "generation": self._generation, "created": time.monotonic(), "created_utc":time.time()}
                         self._save()
@@ -1487,6 +1540,8 @@ class Controller:
                         else:
                             self._pending.pop(key, None)
                             result.unavailable.append(app.id)
+                            if assignment.pinned:
+                                reserved.append(app.id)
                 continue
             window = self._window(hwnd)
             if not window or not self.backend.alive(hwnd):
@@ -1550,11 +1605,17 @@ class Controller:
         profile.assignments = assignments
         self.last_result = result
         if result.unavailable:
-            names = [next((a.name for a in self.apps if a.id == app_id), app_display_name(app_id)) for app_id in result.unavailable]
-            self.last_error = f"Could not open: {', '.join(names)}. Their tiles remain reserved."
+            name = lambda app_id: next((a.name for a in self.apps if a.id == app_id), app_display_name(app_id))
+            names = ', '.join(dict.fromkeys(map(name, result.unavailable)))
+            kept = ', '.join(dict.fromkeys(map(name, reserved)))
+            # Only a pinned tile stays reserved: an unpinned one is released
+            # at the next arrangement.
+            self.last_error = f"Could not open: {names}." + (
+                "" if not kept else " Their tiles remain reserved." if kept == names
+                else f" Tiles remain reserved for: {kept}.")
         return result
 
-    def _reflow_all(self, include_new=False, compact=False, explicit=False):
+    def _reflow_all(self, include_new=False, compact=False, explicit=False, keep_gaps=False):
         if not getattr(self.backend,'desktop_known',True):
             self._condition_error('desktop','Cannot identify the current Windows desktop; arrangement is suspended.')
             return
@@ -1563,7 +1624,7 @@ class Controller:
         for display in self.displays:
             space = self.active_spaces.get(display.id, 0)
             profile = self.profile(display.id, space)
-            result = self._apply_profile(profile, include_new=include_new, compact=compact, explicit=explicit)
+            result = self._apply_profile(profile, include_new=include_new, compact=compact, explicit=explicit, keep_gaps=keep_gaps)
             for field in ("placed", "hidden", "launched", "unavailable"):
                 getattr(combined, field).extend(getattr(result, field))
             combined.failures.update(result.failures)
@@ -1580,7 +1641,7 @@ class Controller:
         with self._lock:
             self._require_desktop()
             self.refresh(auto=False)
-            self.history.push(self._snapshot())
+            before = self._snapshot()
             self.running, self.paused = True, False
             display_id = display_id or self.current_display_id()
             profile = self.profile(display_id, self.active_spaces.get(display_id, 0))
@@ -1598,6 +1659,10 @@ class Controller:
                     self._hidden_by_template.discard(hwnd)
             self.refresh(auto=False)
             self._apply_profile(profile, include_new=True, compact=True, explicit=True)
+            # Undone only when it changed something: arranging windows already
+            # in place must not empty Redo.
+            if self._snapshot() != before:
+                self.history.push(before)
             self.repository.remember_variant(profile)
             self._save()
             self.status = self.last_result.summary
@@ -1803,6 +1868,7 @@ class Controller:
             if old_space == space:
                 return
             self.refresh(auto=False)
+            keyboard_here = self.current_display_id() == display_id
             self.history.push(self._snapshot())
             # Read before anything is minimized: Windows then activates another.
             foreground = getattr(self.backend, "foreground", lambda: None)()
@@ -1850,6 +1916,9 @@ class Controller:
                     self._raise_covered(last, covering)
             elif last and activates:
                 self._front_recalled(last, self.backend.foreground())
+            # Minimizing the focused window lets Windows activate one of
+            # another display: the shortcuts stay on this display.
+            self._space_target = [display_id, self._focused_application(), time.monotonic()] if keyboard_here else None
             self._save()
             self.space_event = (display_id, space, time.monotonic())
             index = next((i for i, d in enumerate(self.displays) if d.id == display_id), 0)
@@ -1868,6 +1937,11 @@ class Controller:
             for assignment in template.assignments:
                 if assignment:
                     assignment.window_id = None
+            # A space holding more windows than its tiles is arranged with the
+            # Auto fallback: only the windows of the tiles belong to the layout.
+            tiles = capacity(template.preset, template.tiles)
+            if tiles:
+                del template.assignments[tiles:]
             LayoutTemplate.from_dict(asdict(template))
             self.templates = [t for t in self.templates if t.id != template.id] + [template]
             self._save()
@@ -2180,6 +2254,9 @@ class Controller:
             window = self._window(hwnd)
             if not window or not window.eligible:
                 raise ValueError("Select an application window.")
+            if self.always_floating(window):
+                # Floating by its application rule: nothing to toggle or undo.
+                return
             self.history.push(self._snapshot())
             if hwnd in self._floating:
                 self._floating.remove(hwnd)
@@ -3066,7 +3143,7 @@ class Controller:
                     profile.ratio=settings.master_ratio
             self.settings = settings
             self.repository.save_settings(settings)
-            if self._hotkeys:
+            if self._hotkeys and not self._hotkeys_suspended:
                 self.hotkey_conflicts = self._hotkeys.register(DEFAULT_HOTKEYS | settings.hotkeys)
             self._clear_border()
             if self.running and not self.paused:
@@ -3076,6 +3153,19 @@ class Controller:
                 self.last_error='Windows refused to restore floating applications: '+', '.join(map(str,restore_failures))
             self._notify()
 
+    def suspend_hotkeys(self, suspended):
+        """While Preferences records a shortcut: a combination SmartGrid holds
+        would run its action and never reach the recorder."""
+        with self._lock:
+            if suspended and self._swap_snapshot is not None:
+                self.finish_swap(True)
+            self._hotkeys_suspended = bool(suspended)
+            if self._hotkeys:
+                if suspended:
+                    self._hotkeys.unregister()
+                else:
+                    self.hotkey_conflicts = self._hotkeys.register(DEFAULT_HOTKEYS | self.settings.hotkeys)
+
     def export_archive(self, path):
         export_archive(path, self.templates, self.profiles, self.repository.variants)
 
@@ -3084,6 +3174,10 @@ class Controller:
             result = import_archive(path, self.templates, self.profiles, self.repository.variants)
             self.templates, self.profiles = result["templates"], result["profiles"]
             self.repository.variants = result["variants"]
+            if result["profiles_added"]:
+                # Undo and redo put back the profiles of their snapshots, which
+                # would remove the imported ones.
+                self.history.clear()
             self._save()
             self.status = f"Imported {result['added']} layouts and {result['profiles_added']} profiles"
             self._notify()

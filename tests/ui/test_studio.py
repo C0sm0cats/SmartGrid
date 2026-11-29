@@ -687,3 +687,219 @@ class UITests(unittest.TestCase):
         self.assertEqual(self.controller.draft('demo-primary',0).profile.assignments,
                          self.controller.profile('demo-primary',0).assignments)
         self.assertEqual(len(studio.canvas.cards),4)
+
+    def shortcut_editor(self):
+        from PySide6.QtGui import QKeySequence
+        from smartgrid.ui.widgets import ShortcutEditor
+        editor=ShortcutEditor(QKeySequence('Ctrl+Alt+F'),'Float focused window');self.widgets.append(editor)
+        states=[];editor.recordingChanged.connect(states.append)
+        editor.show();self.app.processEvents()
+        return editor,states
+
+    def text(self,editor):
+        from PySide6.QtGui import QKeySequence
+        return editor.keySequence().toString(QKeySequence.SequenceFormat.PortableText)
+
+    def test_shortcut_recorder_says_when_it_records_and_can_be_left(self):
+        from PySide6.QtCore import Qt,QEvent
+        from PySide6.QtGui import QKeyEvent,QFocusEvent
+        editor,states=self.shortcut_editor()
+        press=lambda key,modifiers=Qt.KeyboardModifier.NoModifier:editor.eventFilter(
+            editor.record_button,QKeyEvent(QEvent.Type.KeyPress,key,modifiers))
+        editor.record_button.click()
+        self.assertEqual((editor.recording,states,editor.record_button.toolTip()),(True,[True],'Stop recording'))
+        # The stop button stops; it does not start again.
+        editor.record_button.click()
+        self.assertEqual((editor.recording,states),(False,[True,False]))
+        self.assertEqual(editor.record_button.toolTip(),'Record float focused window')
+        # Tab leaves the recorder: it is not swallowed, and nothing is recorded after it.
+        for key in (Qt.Key.Key_Tab,Qt.Key.Key_Backtab):
+            editor.record_button.click()
+            self.assertFalse(press(key))
+            self.assertFalse(editor.recording)
+            self.assertFalse(press(Qt.Key.Key_Q,Qt.KeyboardModifier.ControlModifier))
+            self.assertEqual(self.text(editor),'Ctrl+Alt+F')
+        # So does the focus going elsewhere, or the window closing.
+        editor.record_button.click()
+        self.assertFalse(editor.eventFilter(editor.record_button,QFocusEvent(QEvent.Type.FocusOut)))
+        self.assertFalse(editor.recording)
+        editor.record_button.click();editor.hide()
+        self.assertFalse(editor.recording)
+        self.assertEqual(states[-2:],[True,False]);self.assertEqual(len(states)%2,0)
+        # A combination is still recorded, and ends the recording.
+        editor.show();editor.record_button.click()
+        self.assertTrue(press(Qt.Key.Key_K,Qt.KeyboardModifier.ControlModifier|Qt.KeyboardModifier.AltModifier))
+        self.assertEqual((self.text(editor),editor.recording,states[-1]),('Ctrl+Alt+K',False,False))
+
+    def test_preferences_suspend_the_shortcuts_while_recording(self):
+        calls=[]
+        self.controller.suspend_hotkeys=calls.append
+        prefs=Preferences(self.controller);self.widgets.append(prefs)
+        prefs.show();self.app.processEvents()
+        prefs.hotkeys['float'].record_button.click();self.settle()
+        self.assertEqual(calls,[True])
+        prefs.reject();self.settle()
+        self.assertEqual(calls,[True,False])
+
+    def test_typed_shortcut_is_read_as_written_or_refused_aloud(self):
+        editor,_=self.shortcut_editor()
+        changes=[];editor.keySequenceChanged.connect(changes.append)
+        for typed,expected in [('ctrl+alt+k','Ctrl+Alt+K'),('Control + Alt + K','Ctrl+Alt+K'),('win+k','Meta+K'),
+                               ('Windows+K','Meta+K'),('Super+Shift+F5','Meta+Shift+F5'),('Ctrl+Alt+Left','Ctrl+Alt+Left'),('','')]:
+            editor.entry_error.show()
+            editor.edit_button.menu().aboutToShow.emit()
+            self.assertTrue(editor.entry_error.isHidden())
+            editor.entry.setText(typed);editor._commit()
+            self.assertEqual(self.text(editor),expected,typed)
+            self.assertTrue(editor.entry_error.isHidden(),typed)
+        editor.setKeySequence(editor._typed('Ctrl+Alt+F'))
+        count=len(changes)
+        # Not saved as "Off" without a word.
+        for typed in ('garbage','Hyper+K','Ctrl+Alt+','Ctrl+Alt+PageUp','Ctrl+K, Ctrl+B'):
+            editor.entry.setText(typed);editor._commit()
+            self.assertEqual(self.text(editor),'Ctrl+Alt+F',typed)
+            self.assertFalse(editor.entry_error.isHidden(),typed)
+        self.assertEqual(len(changes),count)
+        self.assertIn('Ctrl+Alt+T',editor.entry_error.text())
+
+    def test_a_rule_changed_keeps_its_row_in_view_with_the_keyboard(self):
+        from smartgrid.core.models import ApplicationRef
+        from PySide6.QtCore import Qt
+        self.controller.apps=[ApplicationRef(f'exe:app{i:02}.exe',f'App {i:02}') for i in range(60)]
+        prefs=Preferences(self.controller);self.widgets.append(prefs)
+        prefs._apps_loaded=True;prefs.show();prefs.tabs.setCurrentIndex(1);prefs.refresh_rules();self.app.processEvents()
+        def row(app_id):
+            for i in range(prefs.rules.topLevelItemCount()):
+                group=prefs.rules.topLevelItem(i)
+                for j in range(group.childCount()):
+                    if group.child(j).data(0,Qt.ItemDataRole.UserRole)==app_id: return group,group.child(j)
+        for state,group_name in [(Qt.CheckState.Checked,'Configured'),(Qt.CheckState.Unchecked,'Other')]:
+            _,item=row('exe:app45.exe');item.setExpanded(True)
+            prefs.rules.setCurrentItem(item.child(0));prefs.rules.scrollToItem(item.child(0));self.app.processEvents()
+            item.child(0).setCheckState(0,state)
+            for _ in range(5): self.app.processEvents()
+            group,item=row('exe:app45.exe')
+            self.assertTrue(group.text(0).startswith(group_name))
+            self.assertTrue(item.isExpanded())
+            self.assertIs(prefs.rules.currentItem(),item.child(0))
+            self.assertTrue(prefs.rules.viewport().rect().contains(prefs.rules.visualItemRect(item.child(0))),group_name)
+
+    def test_the_palette_opens_on_a_click_or_a_rest_not_on_a_pass(self):
+        from smartgrid.ui.window_actions import WindowActions,HANDLE_HOVER_MS
+        actions=WindowActions();self.widgets.append(actions)
+        actions.duration=0;actions.handle.setProperty('available',True);actions.show_handle()
+        # The pointer crosses the handle: nothing opens under it.
+        actions.handle.entered.emit()
+        self.assertTrue(actions.hover_timer.isActive());self.assertEqual(actions.hover_timer.interval(),HANDLE_HOVER_MS)
+        self.assertFalse(actions.isVisible())
+        actions.handle.left.emit()
+        self.assertFalse(actions.hover_timer.isActive());self.assertFalse(actions.isVisible())
+        # It rests there.
+        actions.handle.entered.emit();actions.hover_timer.timeout.emit()
+        self.assertTrue(actions.isVisible());self.assertFalse(actions.handle.isVisible())
+        actions.collapse();self.assertTrue(actions.handle.isVisible())
+        # A click opens at once, and a pending rest does not open it again later.
+        actions.handle.entered.emit();actions.handle.click()
+        self.assertTrue(actions.isVisible());self.assertFalse(actions.hover_timer.isActive())
+        actions.handle.entered.emit();actions.dismiss()
+        self.assertFalse(actions.hover_timer.isActive())
+
+    def test_palette_and_menu_offer_no_float_for_an_always_floating_application(self):
+        from dataclasses import replace
+        from smartgrid.ui.window_actions import WindowActions
+        actions=WindowActions();self.widgets.append(actions)
+        button=actions.buttons['float']
+        actions.set_state(True,False,True)
+        self.assertFalse(button.isEnabled())
+        self.assertEqual((button.tooltip,button.accessibleName()),('Always floating (app rule)',)*2)
+        actions.set_state(True,False)
+        self.assertTrue(button.isEnabled());self.assertEqual(button.tooltip,'Tile window')
+        actions.set_state(False,False)
+        self.assertEqual(button.tooltip,'Float window')
+        from smartgrid.ui.app import DesktopUI
+        self.controller.start()
+        window=next(w for w in self.controller.windows if w.eligible and w.state=='normal')
+        ui=DesktopUI(self.controller,self.app)
+        try:
+            self.controller.backend.foreground_hwnd=window.ref.hwnd
+            ui.refresh();self.assertTrue(ui.float_action.isEnabled())
+            self.controller.update_settings(replace(self.controller.settings,excluded_apps=[window.app_id]))
+            ui.refresh();self.assertFalse(ui.float_action.isEnabled())
+        finally:
+            ui.timer.stop();ui.focus_frame.close();ui.window_actions.close();ui.tray.hide()
+
+    def test_pinned_cards_stay_readable_on_a_white_wallpaper(self):
+        from PySide6.QtCore import QPoint
+        from PySide6.QtGui import QColor,QImage,QPainter
+        from smartgrid.ui.guides import PinPlaceholder,CARD_NAME,CARD_STATE
+        def luminance(color):
+            linear=lambda v:v/12.92 if v<=.04045 else ((v+.055)/1.055)**2.4
+            return .2126*linear(color.redF())+.7152*linear(color.greenF())+.0722*linear(color.blueF())
+        def contrast(a,b):
+            high,low=sorted((luminance(a),luminance(b)),reverse=True)
+            return (high+.05)/(low+.05)
+        card=PinPlaceholder();self.widgets.append(card)
+        card.resize(300,200)
+        for hover in (False,True):
+            card.describe(None,'Editor','PINNED · CLOSED',True);card.hover=hover
+            image=QImage(card.size(),QImage.Format.Format_ARGB32_Premultiplied);image.fill(QColor('white'))
+            painter=QPainter(image);card.render(painter,QPoint());painter.end()
+            fill=image.pixelColor(20,20)
+            self.assertGreaterEqual(contrast(CARD_NAME,fill),4.5,hover)
+            self.assertGreaterEqual(contrast(CARD_STATE,fill),4.5,hover)
+
+    def test_swap_arrow_is_dark_on_a_light_accent(self):
+        from PySide6.QtCore import QRect
+        from PySide6.QtGui import QColor
+        from smartgrid.ui.focus_frame import FocusFrame,BADGE
+        from smartgrid.ui.theme import accent_text
+        self.assertEqual([accent_text(c) for c in ('#f8e45c','#8ce8c3','#0078d4','#a51d2d')],['#10241c','#10241c','#ffffff','#ffffff'])
+        frame=FocusFrame();self.widgets.append(frame)
+        for accent,dark in (('#f8e45c',True),('#1a5fb4',False)):
+            frame.color=accent;frame.emphasized=True
+            frame.setGeometry(QRect(0,0,400,300));frame.arrows=[('right',True,200,150)]
+            image=frame.grab().toImage()
+            badge=[image.pixelColor(x,y) for x in range(200-BADGE//2+3,200+BADGE//2-3) for y in range(150-BADGE//2+3,150+BADGE//2-3)]
+            glyph=min(badge,key=lambda c:c.lightness()) if dark else max(badge,key=lambda c:c.lightness())
+            self.assertLess(glyph.lightness(),90) if dark else self.assertGreater(glyph.lightness(),200)
+
+    def test_keyboard_focus_shows_on_a_checked_chip_and_a_selected_tile(self):
+        from PySide6.QtWidgets import QPushButton,QWidget,QVBoxLayout
+        from smartgrid.ui.theme import studio_settings
+        from smartgrid.ui.tile_view import TileCard
+        for settings in (studio_settings(self.controller.settings),self.controller.settings):
+            host=QWidget();self.widgets.append(host);layout=QVBoxLayout(host)
+            apply_theme(settings,target=host)
+            chip,other=QPushButton('Space 1'),QPushButton('Space 2')
+            chip.setCheckable(True);chip.setChecked(True);layout.addWidget(chip);layout.addWidget(other)
+            host.show();host.activateWindow();other.setFocus();self.app.processEvents()
+            without=chip.grab().toImage()
+            chip.setFocus();self.app.processEvents()
+            self.assertTrue(chip.hasFocus())
+            self.assertNotEqual(chip.grab().toImage(),without,settings.theme)
+        host=QWidget();self.widgets.append(host);layout=QVBoxLayout(host)
+        card=TileCard(0,studio_settings(self.controller.settings));card.setMinimumSize(200,120);card.is_selected=True
+        other=QPushButton('x');layout.addWidget(card);layout.addWidget(other)
+        host.show();host.activateWindow();other.setFocus();self.app.processEvents()
+        without=card.grab().toImage()
+        card.setFocus();self.app.processEvents()
+        self.assertTrue(card.hasFocus())
+        self.assertNotEqual(card.grab().toImage(),without)
+
+    def test_custom_view_keeps_the_footer_on_a_small_screen(self):
+        studio=Studio(self.controller);self.widgets.append(studio)
+        studio.show();self.settle()
+        studio._activate_mode('new');self.settle()
+        studio.preset_combo.setCurrentIndex(studio.preset_combo.findData('custom'));self.settle()
+        screen=studio.screen().availableGeometry()
+        def fits(step):
+            for _ in range(10): self.app.processEvents()
+            self.assertLessEqual(studio._needed_height(),screen.height()-24,step)
+            self.assertGreaterEqual(studio.canvas.minimumHeight(),120,step)
+            bottom=studio.save_button.mapTo(studio,studio.save_button.rect().bottomLeft()).y()
+            self.assertTrue(studio.save_button.isVisible());self.assertLess(bottom,studio.height(),step)
+        fits('custom')
+        studio.select_tile(0);self.settle();fits('tile selected')
+        studio.split_selected('vertical');self.settle();studio.select_tile(0);self.settle();fits('split')
+        studio.split_selected('horizontal');self.settle();studio.select_tile(0);self.settle()
+        studio.merge_selected();self.settle();fits('merge')

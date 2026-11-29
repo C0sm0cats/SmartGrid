@@ -134,10 +134,15 @@ class ShortcutEditor(QWidget):
     """
     from PySide6.QtCore import Signal as _Signal
     keySequenceChanged = _Signal(object)
+    # True while a combination is being recorded: global shortcuts must be
+    # suspended meanwhile, or the one pressed runs instead of being recorded.
+    recordingChanged = _Signal(bool)
+    MODIFIERS = {'ctrl': 'Ctrl', 'control': 'Ctrl', 'alt': 'Alt', 'shift': 'Shift',
+                 'win': 'Meta', 'windows': 'Meta', 'super': 'Meta', 'meta': 'Meta'}
 
     def __init__(self, sequence, title, parent=None):
         from PySide6.QtGui import QKeySequence
-        from PySide6.QtWidgets import QHBoxLayout, QToolButton, QLabel, QMenu, QWidgetAction, QLineEdit
+        from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QToolButton, QLabel, QMenu, QWidgetAction, QLineEdit
         super().__init__(parent)
         self.title, self._sequence, self.recording = title, QKeySequence(sequence), False
         layout = QHBoxLayout(self); layout.setContentsMargins(0, 0, 0, 0); layout.setSpacing(6)
@@ -145,13 +150,22 @@ class ShortcutEditor(QWidget):
         layout.addStretch(); layout.addWidget(self.caps)
         self.edit_button = QToolButton(); self.edit_button.setText('✎'); self.edit_button.setToolTip(f'Edit {title.lower()}')
         self.edit_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        menu = QMenu(self.edit_button); holder = QWidget(); row = QHBoxLayout(holder); row.setContentsMargins(12, 12, 12, 12)
-        self.entry = QLineEdit(); self.entry.setPlaceholderText('Clear to disable'); self.entry.setMinimumWidth(220)
+        menu = QMenu(self.edit_button); holder = QWidget(); column = QVBoxLayout(holder); column.setContentsMargins(12, 12, 12, 12)
+        row = QHBoxLayout(); column.addLayout(row)
+        self.entry = QLineEdit(); self.entry.setPlaceholderText('Ctrl+Alt+T · clear to disable'); self.entry.setMinimumWidth(220)
         apply = QToolButton(); apply.setText('✓'); apply.setToolTip('Apply shortcut')
         row.addWidget(self.entry); row.addWidget(apply)
+        self.entry_error = QLabel('Type a combination like Ctrl+Alt+T.'); self.entry_error.setProperty('error', True)
+        column.addWidget(self.entry_error); self.entry_error.hide()
         action = QWidgetAction(menu); action.setDefaultWidget(holder); menu.addAction(action)
-        menu.aboutToShow.connect(lambda: (self.entry.setText(self._portable()), self.entry.setFocus()))
-        commit = lambda: (self.setKeySequence(QKeySequence(self.entry.text().strip().replace('Win+', 'Meta+')), True), menu.close())
+        menu.aboutToShow.connect(lambda: (self.entry_error.hide(), self.entry.setText(self._portable()), self.entry.setFocus()))
+        def commit():
+            sequence = self._typed(self.entry.text())
+            if sequence is None:
+                # Never saved as "Off" without a word: the field stays open.
+                self.entry_error.show(); self.entry.selectAll(); return
+            self.setKeySequence(sequence, True); menu.close()
+        self._commit = commit
         self.entry.returnPressed.connect(commit); apply.clicked.connect(commit)
         self.edit_button.setMenu(menu)
         self.record_button = QToolButton(); self.record_button.setText('●'); self.record_button.setToolTip(f'Record {title.lower()}')
@@ -161,6 +175,22 @@ class ShortcutEditor(QWidget):
         self.edit_button.setStyleSheet('QToolButton::menu-indicator { image: none; width: 0; }')
         self.setAccessibleName(title)
         self._render()
+
+    def _typed(self, text):
+        """The combination typed as Ctrl+Alt+T: any case, spaces allowed,
+        Control for Ctrl and Win, Windows or Super for the Windows key. An
+        empty text disables the shortcut; None when it cannot be read."""
+        from PySide6.QtGui import QKeySequence
+        if not text.strip():
+            return QKeySequence()
+        parts = [part.strip() for part in text.split('+')]
+        modifiers = [self.MODIFIERS.get(part.casefold()) for part in parts[:-1]]
+        if None in modifiers or not parts[-1]:
+            return None
+        sequence = QKeySequence('+'.join(modifiers + [parts[-1]]))
+        if sequence.count() != 1 or not sequence.toString(QKeySequence.SequenceFormat.PortableText):
+            return None
+        return sequence
 
     def _portable(self):
         from PySide6.QtGui import QKeySequence
@@ -173,6 +203,7 @@ class ShortcutEditor(QWidget):
         # Modifier order: Ctrl, Alt, Shift, Win, then the key.
         self.caps.set_keys(sorted(keys[:-1], key=lambda k: order.get(k, 9)) + keys[-1:])
         self.record_button.setText('■' if self.recording else '●')
+        self.record_button.setToolTip('Stop recording' if self.recording else f'Record {self.title.lower()}')
 
     def keySequence(self):
         return self._sequence
@@ -190,14 +221,28 @@ class ShortcutEditor(QWidget):
             self.record_button.setFocus(); self.record_button.installEventFilter(self)
             self.setToolTip('Press a shortcut · Esc cancels · Backspace disables')
         else:
-            self.record_button.removeEventFilter(self)
+            self.record_button.removeEventFilter(self); self.setToolTip('')
+        self.recordingChanged.emit(self.recording)
+
+    def stop_recording(self):
+        if self.recording:
+            self._toggle_record()
+
+    def hideEvent(self, event):
+        self.stop_recording(); super().hideEvent(event)
 
     def eventFilter(self, watched, event):
-        from PySide6.QtCore import QEvent
-        from PySide6.QtGui import QKeySequence, QKeyCombination
+        from PySide6.QtCore import QEvent, QKeyCombination
+        from PySide6.QtGui import QKeySequence
+        if self.recording and event.type() == QEvent.Type.FocusOut:
+            # Recording never goes on behind the user's back.
+            self.stop_recording(); return False
         if not self.recording or event.type() != QEvent.Type.KeyPress:
             return False
         key = event.key()
+        if key in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab):
+            # Tab leaves the recorder like any other control.
+            self.stop_recording(); return False
         if key == Qt.Key.Key_Escape:
             self._toggle_record(); return True
         if key in (Qt.Key.Key_Backspace, Qt.Key.Key_Delete):

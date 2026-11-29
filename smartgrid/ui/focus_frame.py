@@ -3,6 +3,7 @@ import math
 from PySide6.QtCore import Qt, QRectF, QPropertyAnimation, QEasingCurve
 from PySide6.QtGui import QPainter, QColor, QFont, QPen
 from PySide6.QtWidgets import QWidget
+from .theme import accent_text
 
 # Windows 11 rounds top-level window corners by 8 logical pixels.
 WINDOW_RADIUS = 8
@@ -114,5 +115,6 @@ class FocusFrame(QWidget):
             badge=QRectF(x-self.x()-BADGE/2,y-self.y()-BADGE/2,BADGE,BADGE)
             painter.setPen(QPen(color,1));painter.setBrush(color if primary else QColor(24,30,37,240))
             painter.drawRoundedRect(badge.adjusted(.5,.5,-.5,-.5),BADGE/2,BADGE/2)
-            painter.setPen(QColor('#ffffff') if primary else color)
+            # Dark on a light accent (yellow, light green), white on a dark one.
+            painter.setPen(QColor(accent_text(color.name())) if primary else color)
             painter.drawText(badge,Qt.AlignmentFlag.AlignCenter,SYMBOLS[direction])

@@ -11,16 +11,23 @@ def studio_settings(settings):
     return replace(settings,theme='dark')
 
 
+def accent_text(color):
+    """Text or glyph colour readable on an accent: dark on a light one."""
+    def luminance(value):
+        value=QColor(value)
+        linear=lambda v:v/12.92 if v<=.04045 else ((v+.055)/1.055)**2.4
+        return sum(weight*linear(v) for weight,v in zip((.2126,.7152,.0722),(value.redF(),value.greenF(),value.blueF())))
+    # Whichever of the two contrasts more with the accent.
+    accent,dark=luminance(color),luminance('#10241c')
+    return '#10241c' if (accent+.05)/(dark+.05)>=1.05/(accent+.05) else '#ffffff'
+
+
 def tokens(settings):
     app = QApplication.instance()
     dark = settings.theme == "dark"
     if settings.theme == "system" and app:
         dark = app.styleHints().colorScheme() == Qt.ColorScheme.Dark
-    accent=QColor(settings.accent)
-    def linear(value):
-        return value/12.92 if value<=.04045 else ((value+.055)/1.055)**2.4
-    luminance=sum(weight*linear(value) for weight,value in zip((.2126,.7152,.0722),(accent.redF(),accent.greenF(),accent.blueF())))
-    return dict(accent_text='#10241c' if luminance>.179 else '#ffffff',bg="#171e26" if dark else "#f2f5f4",
+    return dict(accent_text=accent_text(settings.accent),bg="#171e26" if dark else "#f2f5f4",
                 canvas="#10161d" if dark else "#e5ece9",
                 card="#26343e" if dark else "#ffffff",
                 text="#ecf4f2" if dark else "#172c26",
@@ -43,6 +50,7 @@ SHELL_DARK = """
         padding: 7px 10px; font-size: 11px; color: #c1cdd1; }
     QPushButton:hover, QToolButton:hover, QPushButton:focus, QToolButton:focus { background: #35454c; color: white; border: 1px solid transparent; }
     QPushButton:checked, QToolButton:checked { background: #28483f; border: 1px solid #73cfa8; color: #b5f7db; }
+    QPushButton:checked:focus, QToolButton:checked:focus { border: 1px solid white; }
     QPushButton:disabled, QToolButton:disabled { color: #667980; background: #1a232b; }
     QPushButton[unavailable=true] { background: #1a232b; border-color: #303e45; color: #82939a; }
     QPushButton[unavailable=true]:hover { background: #29343b; border-color: #f3bd72; color: #f3bd72; }
@@ -109,6 +117,7 @@ def apply_theme(settings,target=None):
         QComboBox::down-arrow {{ image: url({_arrow(t['muted'])}); width: 10px; height: 6px; }}
         QPushButton:focus, QToolButton:focus, QComboBox:focus, QLineEdit:focus {{ border: 2px solid {t['accent']}; }}
         QPushButton:checked, QToolButton:checked {{ background: {'#28483f' if settings.theme=='dark' else t['canvas']}; border-color: #73cfa8; }}
+        QPushButton:checked:focus, QToolButton:checked:focus {{ border-color: {t['text']}; }}
         QPushButton:disabled {{ color: {t['muted']}; background: {t['canvas']}; }}
         QPushButton[disclosure="true"], QPushButton[disclosure="true"]:checked {{ border: none; background: transparent;
             text-align: left; padding: 4px 0; color: {t['text']}; font-weight: 600; }}
