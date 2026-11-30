@@ -91,6 +91,7 @@ class DesktopUI:
         self.bridge.ui_action.connect(self.open, Qt.ConnectionType.QueuedConnection)
         self.bridge.changed.connect(self.refresh, Qt.ConnectionType.QueuedConnection)
         self.bridge.guides.connect(self.refresh_drag, Qt.ConnectionType.QueuedConnection)
+        self.bridge.placing.connect(self.focus_frame.hide, Qt.ConnectionType.QueuedConnection)
         self.bridge.follow.connect(self.follow_window, Qt.ConnectionType.QueuedConnection)
         self.bridge.layout.connect(self.refresh_cards, Qt.ConnectionType.QueuedConnection)
         self.bridge.error.connect(self.error)
@@ -720,7 +721,11 @@ class DesktopUI:
         # the window. While it moves (arrangement, drag, animation) the outline
         # is hidden and reappears once two successive reads agree.
         live=getattr(controller.backend,'window_rect',None)
-        rect=(live(window.ref.hwnd) if live else None) or window.rect
+        rect=live(window.ref.hwnd) if live else window.rect
+        if rect is None:
+            # Closed and not rescanned yet: no outline where it stood.
+            self.focus_frame.hide()
+            return
         stable=rect==self._frame_rect
         self._frame_rect=rect
         if not stable or self.bridge.pending or controller._interacting or controller._placing:

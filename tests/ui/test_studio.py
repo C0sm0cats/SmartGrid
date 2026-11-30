@@ -528,6 +528,37 @@ class UITests(unittest.TestCase):
         self.assertFalse(ui.drive_timer.isActive())
         ui.timer.stop();ui.focus_frame.close();ui.window_actions.close();ui.tray.hide()
 
+    def test_no_focus_outline_where_a_closed_window_stood(self):
+        from smartgrid.ui.app import DesktopUI
+        ui=DesktopUI(self.controller,self.app);self.settle()
+        self.controller.start();self.settle()
+        controller,backend=self.controller,self.controller.backend
+        try:
+            backend.is_fake=False
+            hwnd=controller._last_border
+            self.assertTrue(hwnd)
+            ui._refresh_frame();ui._refresh_frame()
+            self.assertTrue(ui.focus_frame.isVisible())
+            # Closed, the runtime has not rescanned yet: its record is still there.
+            del backend.windows[hwnd]
+            ui._refresh_frame()
+            self.assertFalse(ui.focus_frame.isVisible())
+            # An arrangement starting hides the outline without waiting for the timer.
+            backend.windows={w.ref.hwnd:w for w in controller.windows}
+            ui._refresh_frame();ui._refresh_frame()
+            self.assertTrue(ui.focus_frame.isVisible())
+            controller._notify_placing();self.app.processEvents()
+            self.assertFalse(ui.focus_frame.isVisible())
+            controller._placing=1
+            ui._refresh_frame();ui._refresh_frame()
+            self.assertFalse(ui.focus_frame.isVisible())
+            controller._placing=0
+            ui._refresh_frame()
+            self.assertTrue(ui.focus_frame.isVisible())
+        finally:
+            backend.is_fake=True
+            ui.timer.stop();ui.focus_frame.close();ui.window_actions.close();ui.tray.hide()
+
     def test_screen_mapping_does_not_depend_on_monitor_names(self):
         from smartgrid.ui.app import DesktopUI
         ui=DesktopUI(self.controller,self.app);self.settle()

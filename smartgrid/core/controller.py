@@ -102,9 +102,10 @@ class Controller:
         self._interaction_started = {}
         self._placed_at = {}
         self._interacting = set()
-        # A swap is being placed: its arrows already describe the new tile
-        # while the window still stands in the old one, so none are drawn.
-        self._placing = False
+        # Windows are being placed: the focus outline would be drawn where a
+        # window stands before it moves (or for the tile a swap gives it), so
+        # none is drawn until the arrangement ends.
+        self._placing = 0
         # Floating or unmanaged windows moved by the user: no rescan until released.
         self._free_moving = set()
         self._move_origins = {}
@@ -115,6 +116,7 @@ class Controller:
         self._pending_locations = {}
         self._pending_lock = threading.Lock()
         self._guide_callbacks = []
+        self._placing_callbacks = []
         self._follow_callbacks = []
         self._layout_callbacks = []
         self._minimize_snapshots = {}
@@ -315,6 +317,11 @@ class Controller:
     def subscribe_guides(self, callback):
         """Called when only the drag guides changed (drop target, resize preview)."""
         self._guide_callbacks.append(callback)
+
+    def subscribe_placing(self, callback):
+        """Called when the focus outline must go at once: an arrangement
+        starts placing windows, or the outlined window closes."""
+        self._placing_callbacks.append(callback)
 
     def _notify_guides(self):
         for callback in list(self._guide_callbacks):
@@ -703,6 +710,10 @@ class Controller:
             self._native_gestures[event["hwnd"]] = time.monotonic()
         elif kind in ("move_end", "resize_end", "movesize_end", "destroyed"):
             self._native_gestures.pop(event.get("hwnd"), None)
+        if kind in ("destroyed", "hidden") and event.get("hwnd") in self._tile_rects:
+            # A tiled window is gone: the outline (still drawn on it, or on a
+            # window about to move) goes now, before the rescan finds it closed.
+            self._notify_placing()
         if event.get("type") in ("location", "location_change") and event.get("hwnd"):
             self._notify_follow(event["hwnd"])
             if event["hwnd"] in self._tile_rects:
@@ -1452,7 +1463,23 @@ class Controller:
         profile = self.draft(display_id, space).profile if draft else self.profile(display_id, space)
         return self._profile_rects(profile)
 
-    def _apply_profile(self, profile, include_new=False, launch_missing=False, hide_surplus=False, compact=False, explicit=False, launch_only=None, waiting=None, keep_gaps=False):
+    def _notify_placing(self):
+        for callback in list(self._placing_callbacks):
+            try:
+                callback()
+            except Exception:
+                log.exception("Placing subscriber failed")
+
+    def _apply_profile(self, *args, **kwargs):
+        self._placing += 1
+        # Hide the focus outline now, not at the next 100 ms tick.
+        self._notify_placing()
+        try:
+            return self._place_profile(*args, **kwargs)
+        finally:
+            self._placing -= 1
+
+    def _place_profile(self, profile, include_new=False, launch_missing=False, hide_surplus=False, compact=False, explicit=False, launch_only=None, waiting=None, keep_gaps=False):
         """launch_only: index of the only tile whose application may be launched.
         waiting: launches in progress, given to the empty tiles of their app
         instead of launching it again; those used are removed from the list."""
@@ -2394,12 +2421,12 @@ class Controller:
         label = ('Swap · ' + (app.name if app else app_display_name(other.app_id))) if other and other.window_id else 'Move here'
         # Source and target guides with a label, 360 ms.
         self.swap_event = (window.display_id, rects[index], rects[target], label, time.monotonic())
-        self._placing = True
+        self._placing += 1
         try:
             profile.assignments[index], profile.assignments[target] = profile.assignments[target], profile.assignments[index]
             self._apply_profile(profile)
         finally:
-            self._placing = False
+            self._placing -= 1
         self.backend.focus(self._swap_hwnd)
         self._notify()
 

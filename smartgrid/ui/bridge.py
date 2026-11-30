@@ -6,6 +6,7 @@ from PySide6.QtCore import QObject, Signal, Slot, Qt
 class AppBridge(QObject):
     changed = Signal()
     guides = Signal()
+    placing = Signal()
     follow = Signal(int)
     layout = Signal()
     error = Signal(str)
@@ -28,6 +29,8 @@ class AppBridge(QObject):
         controller.subscribe(lambda *args: self.changed.emit() if not self.closed else None)
         if hasattr(controller, 'subscribe_guides'):
             controller.subscribe_guides(self._guides)
+        if hasattr(controller, 'subscribe_placing'):
+            controller.subscribe_placing(lambda: self.placing.emit() if not self.closed else None)
         if hasattr(controller, 'subscribe_layout'):
             controller.subscribe_layout(lambda: self.layout.emit() if not self.closed else None)
         if hasattr(controller, 'subscribe_follow'):

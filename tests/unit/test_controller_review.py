@@ -2067,6 +2067,32 @@ class SwapArrowTests(unittest.TestCase):
             self.assertTrue(seen);self.assertTrue(all(seen))
             self.assertFalse(controller._placing)
 
+    def test_no_focus_outline_is_drawn_while_a_closed_window_is_rearranged(self):
+        # The windows left move to new tiles: the outline waits for them.
+        with tempfile.TemporaryDirectory() as directory:
+            display=Display('d1','D',Rect(0,0,1920,1080),primary=True)
+            backend=FakeBackend([display],[record(i) for i in range(1,5)],[])
+            controller=Controller(backend,Repository(directory));controller.start()
+            seen=[];guides=[];place=backend.place
+            def spy(hwnd,rect,*args,**kwargs):
+                seen.append(controller._placing);return place(hwnd,rect,*args,**kwargs)
+            backend.place=spy;controller.subscribe_placing(lambda:guides.append(controller._placing))
+            backend.remove_window(4);controller.refresh()
+            self.assertTrue(seen);self.assertTrue(all(seen))
+            self.assertIn(1,guides);self.assertEqual(controller._placing,0)
+
+    def test_focus_outline_goes_as_soon_as_a_tiled_window_closes(self):
+        # Before the rescan and the arrangement: not at the next 100 ms tick.
+        with tempfile.TemporaryDirectory() as directory:
+            display=Display('d1','D',Rect(0,0,1920,1080),primary=True)
+            backend=FakeBackend([display],[record(i) for i in range(1,5)],[])
+            controller=Controller(backend,Repository(directory));controller.start()
+            hidden=[];controller.subscribe_placing(lambda:hidden.append(len(controller.windows)))
+            controller._enqueue_event({'type':'title','hwnd':4});controller._enqueue_event({'type':'destroyed','hwnd':99})
+            self.assertFalse(hidden)
+            controller._enqueue_event({'type':'destroyed','hwnd':4})
+            self.assertEqual(hidden,[4])
+
     def test_every_arrow_key_target_has_an_arrow(self):
         from smartgrid.core.geometry import auto_preset, capacity, resolve_layout, edge_neighbors, swap_neighbor
         for count in range(2,10):
