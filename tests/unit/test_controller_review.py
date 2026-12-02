@@ -1959,6 +1959,15 @@ class HotkeyMigrationTests(unittest.TestCase):
             self.assertEqual(controller.settings.hotkeys['focus_up'],'Ctrl+Shift+Up')
             self.assertEqual(Repository(directory).load_settings().hotkeys['focus_left'],'Ctrl+Alt+Left')
 
+    def test_space_shortcuts_leave_altgr_to_azerty_keyboards(self):
+        from smartgrid.core.models import Settings
+        with tempfile.TemporaryDirectory() as directory:
+            Repository(directory).save_settings(Settings(hotkeys={'space1':'Ctrl+Alt+1','space2':'Ctrl+Alt+2','space3':'Alt+3'}))
+            controller=Controller(FakeBackend([Display('d1','D',Rect(0,0,1920,1080),primary=True)],[],[]),Repository(directory))
+            self.assertEqual(controller.settings.hotkeys['space1'],'Ctrl+Alt+Shift+1')
+            self.assertEqual(controller.settings.hotkeys['space2'],'Ctrl+Alt+Shift+2')
+            self.assertEqual(controller.settings.hotkeys['space3'],'Alt+3')
+
 
 class ForceResizeSettingTests(unittest.TestCase):
     def test_minimum_size_is_ignored_only_when_forcing(self):

@@ -75,7 +75,7 @@ All shortcuts can be changed or disabled in Preferences. A shortcut must include
 | Ctrl+Alt+← / → / ↑ / ↓ | Focus the tiled window to the left / right / above / below |
 | Ctrl+Alt+Z | Undo the last arrangement |
 | Ctrl+Alt+Y | Redo the last undone arrangement |
-| Ctrl+Alt+1 / 2 / 3 | Switch space on the focused display |
+| Ctrl+Alt+Shift+1 / 2 / 3 | Switch space on the focused display |
 | Ctrl+Alt+Q | Stop and restore windows |
 
 **Swap mode:** Ctrl+Alt+S starts a mode in which plain arrow keys exchange window positions; arrows on the window edges show the possible moves. Enter (or Ctrl+Alt+S again) keeps the changes; Escape cancels them.

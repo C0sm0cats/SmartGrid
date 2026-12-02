@@ -35,8 +35,10 @@ TITLE_BAR = 56
 DEFAULT_HOTKEYS = {
     "toggle": "Ctrl+Alt+T", "arrange": "Ctrl+Alt+R", "studio": "Ctrl+Alt+P",
     "quick_switcher": "Ctrl+Alt+L", "swap": "Ctrl+Alt+S", "float": "Ctrl+Alt+F",
-    "undo": "Ctrl+Alt+Z", "redo": "Ctrl+Alt+Y", "space1": "Ctrl+Alt+1", "space2": "Ctrl+Alt+2",
-    "space3": "Ctrl+Alt+3", "stop": "Ctrl+Alt+Q",
+    "undo": "Ctrl+Alt+Z", "redo": "Ctrl+Alt+Y", "space1": "Ctrl+Alt+Shift+1",
+    "space2": "Ctrl+Alt+Shift+2", "space3": "Ctrl+Alt+Shift+3", "stop": "Ctrl+Alt+Q",
+    # AltGr is Ctrl+Alt for Windows: Ctrl+Alt+2/3 would swallow AltGr+2 (~) and
+    # AltGr+3 (#) on AZERTY keyboards, so the space shortcuts add Shift.
     # Ctrl+Win+Left/Right switches Windows
     # virtual desktops, so SmartGrid defaults to Ctrl+Alt+arrow.
     "focus_left": "Ctrl+Alt+Left", "focus_right": "Ctrl+Alt+Right",
@@ -44,7 +46,8 @@ DEFAULT_HOTKEYS = {
 }
 # Earlier defaults, replaced when found unchanged in saved settings.
 RETIRED_HOTKEYS = {"focus_left": "Ctrl+Win+Left", "focus_right": "Ctrl+Win+Right",
-                   "focus_up": "Ctrl+Win+Up", "focus_down": "Ctrl+Win+Down"}
+                   "focus_up": "Ctrl+Win+Up", "focus_down": "Ctrl+Win+Down",
+                   "space1": "Ctrl+Alt+1", "space2": "Ctrl+Alt+2", "space3": "Ctrl+Alt+3"}
 
 
 def minimized_snapshot(snapshot, hidden=False):
