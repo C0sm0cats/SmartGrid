@@ -306,6 +306,33 @@ class ControllerReviewTests(unittest.TestCase):
             self.assertEqual([a.window_id for a in controller.profile('d1',0).assignments],[2,1])
             self.assertEqual(backend.windows[2].rect,wide)
 
+    def test_no_drop_target_over_a_maximized_window(self):
+        for driven in (False,True):
+            (Path(self.temporary.name)/'session.json').unlink(missing_ok=True)
+            controller,backend=self.make([record(1),record(2),record(3)])
+            controller.preview_driven=driven
+            controller.start()
+            order=[a.window_id for a in controller.profile('d1',0).assignments]
+            aimed=controller._tile_rects[2][1]
+            # Window 3 maximized; tiled window 1 raised above it and dragged
+            # onto the hidden tile of window 2.
+            backend.windows[3]=replace(backend.windows[3],state='maximized',rect=Rect(0,0,1920,1080))
+            controller.refresh()
+            backend.gesture_kind=lambda h:'move'
+            rect=backend.windows[1].rect
+            backend.cursor=(rect.right-40,rect.y+10)
+            controller._handle_event({'type':'move_start','hwnd':1})
+            dx,dy=aimed.x+aimed.width//2-backend.cursor[0],aimed.y+20-backend.cursor[1]
+            backend.cursor=(backend.cursor[0]+dx,backend.cursor[1]+dy)
+            backend.windows[1]=replace(backend.windows[1],rect=Rect(rect.x+dx,rect.y+dy,rect.width,rect.height))
+            if driven:
+                controller.drive_preview()
+            else:
+                controller._handle_event({'type':'location','hwnd':1})
+            self.assertIsNone(controller.drag_guide)
+            controller._handle_event({'type':'move_end','hwnd':1})
+            self.assertEqual([a.window_id for a in controller.profile('d1',0).assignments],order)
+
     def test_gestures_follow_one_another(self):
         for driven in (False,True):
             # A new run, not the same windows found again after a restart.

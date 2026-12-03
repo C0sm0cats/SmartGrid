@@ -450,6 +450,14 @@ class Controller:
             return False
         return not self._ruled_out(window)
 
+    def _covered(self, display_id, hwnd=None):
+        """A maximized or fullscreen window (other than hwnd) hides the
+        display's tiles: no drop target is offered there."""
+        maximized=getattr(self.backend,'is_maximized',lambda h: False)
+        return any(w.ref.hwnd!=hwnd and w.display_id==display_id and
+                   (w.state=="fullscreen" or (self._eligible(w) and (w.state=="maximized" or maximized(w.ref.hwnd))))
+                   for w in self.windows)
+
     def _focused_application(self):
         """The application window holding the keyboard, if any."""
         hwnd = getattr(self.backend, "foreground", lambda: None)()
@@ -2570,6 +2578,15 @@ class Controller:
         source_index = next((i for i, a in enumerate(source.assignments) if a and a.window_id == hwnd), None)
         if source_index is None:
             return
+        if self._covered(target_display, hwnd):
+            # Dropped over a maximized window: the hidden arrangement keeps its
+            # order; a window brought from another display goes back to its tile.
+            log.info('Drop of %s on %s ignored: a maximized window covers it', hwnd, target_display)
+            if old_display != target_display:
+                self._apply_profile(source)
+            self._hide_overlay()
+            self._notify()
+            return
         self.history.push(self._resize_snapshot or self._snapshot())
         if old_display != target_display:
             value = source.assignments[source_index]
@@ -2952,7 +2969,10 @@ class Controller:
                 return
         self.preview_rectangles=[];self.preview_covers=[];self.preview_gap=None
         index = nearest_slot(rects, *self._drop_point(window, pointer))
-        if original and original[1] != window.display_id:
+        if self._covered(window.display_id, hwnd):
+            # The tiles are hidden under a maximized window: nothing to aim at.
+            guide = None
+        elif original and original[1] != window.display_id:
             # From another display nothing is swapped: the empty tile that will
             # be filled, or the whole arrangement the window is inserted in.
             slot = self._empty_drop_slot(profile, window, rects, pointer)
