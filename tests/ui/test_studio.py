@@ -1,6 +1,6 @@
 """Offscreen Qt regressions. These verify widgets, not the Windows compositor."""
 import os
-os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
+os.environ['QT_QPA_PLATFORM']='offscreen'
 import tempfile
 import time
 import unittest
