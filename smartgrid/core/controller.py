@@ -3079,14 +3079,13 @@ class Controller:
     def reserved_slots(self):
         """Empty pinned tiles and their state: MINIMIZED, FLOATING,
         OPENING, OPEN ELSEWHERE, NO WINDOW (the app is open here, without a
-        window for this tile) or CLOSED. Hidden while a fullscreen window
-        occupies the display."""
+        window for this tile) or CLOSED. Kept while a maximized or fullscreen
+        window covers the display: the card stays below it, already in place
+        when it leaves."""
         result = []
         if not self.running or self.paused:
             return result
         for display in self.displays:
-            if any(w.display_id == display.id and w.state == 'fullscreen' for w in self.windows):
-                continue
             space = self.active_spaces.get(display.id, 0)
             profile = self.profile(display.id, space)
             rectangles = self._profile_rects(profile)

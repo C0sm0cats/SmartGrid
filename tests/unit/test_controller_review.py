@@ -2172,6 +2172,22 @@ class SeveralPinsTests(unittest.TestCase):
             self.assertEqual([(i,a.window_id) for i,a in enumerate(controller.profile('d1',0).assignments) if a and a.pinned],pins)
             self.assertEqual(len({w for _,w in pins}),2)
 
+    def test_a_pinned_card_stays_below_a_maximized_or_fullscreen_window(self):
+        for state in ('maximized','fullscreen'):
+            with tempfile.TemporaryDirectory() as directory:
+                backend,controller=self.setup(directory,2)
+                profile=controller.profile('d1',0)
+                for a in profile.assignments[:2]: a.pinned=True
+                del backend.windows[profile.assignments[1].window_id];controller.refresh()
+                card=controller.reserved_slots()
+                self.assertEqual([(s['index'],s['state']) for s in card],[(1,'NO WINDOW')])
+                # Covered, then left: the card is there the whole time.
+                tiled=backend.windows[9].rect
+                backend.windows[9]=replace(backend.windows[9],state=state,rect=Rect(0,0,1920,1080));controller.refresh()
+                self.assertEqual(controller.reserved_slots(),card,state)
+                backend.windows[9]=replace(backend.windows[9],state='normal',rect=tiled);controller.refresh()
+                self.assertEqual(controller.reserved_slots(),card,state)
+
     def test_a_closed_pinned_window_leaves_a_closed_card_not_its_sibling(self):
         with tempfile.TemporaryDirectory() as directory:
             backend,controller=self.setup(directory,2)
