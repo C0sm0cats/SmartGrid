@@ -27,6 +27,8 @@ FORCED_MINIMUM = (160, 120)
 # Beat of a native gesture previewed by the runtime itself (no UI driving
 # it), and of the wait for windows landing at the release.
 PREVIEW_INTERVAL = .008
+# Seconds a display change is left to settle before windows are arranged.
+DISPLAY_SETTLE = 2.0
 
 # Height of a title bar with its buttons, in logical pixels, with some margin
 # for those drawn by applications.
@@ -198,6 +200,9 @@ class Controller:
         # A move seen during a window's cooldown is checked again at its end.
         self._guard_recheck = None
         self._last_display_change = 0.0
+        # An automatic arrangement held while the displays settle.
+        self._reflow_due = False
+        self._screens_changed = 0.0
         self._closed = False
         self._last_reconcile = 0.0
         self._last_preview = 0.0
@@ -433,8 +438,14 @@ class Controller:
             self._app_names = (self.apps, {a.id: a.name for a in self.apps})
         name = self._app_names[1].get(window.app_id) or app_display_name(window.app_id)
         words = overlay_words(self.settings.overlay_words_added, self.settings.overlay_words_removed)
+        # A window placed in a tile is never taken for a notification by its
+        # size: a small tile (a display waking up) must not rule it out.
+        hwnd = window.ref.hwnd
+        tiled = (hwnd in self._tile_rects and hwnd not in self._floating
+                 and any(a and a.window_id == hwnd for p in self.profiles.values() for a in p.assignments))
+        width, height = (0, 10**6) if tiled else (window.rect.width, window.rect.height)
         return bool(excluded_app(name, words) or
-                    excluded_window(window.title, window.app_id, window.rect.width, window.rect.height, words))
+                    excluded_window(window.title, window.app_id, width, height, words))
 
     def always_floating(self, window):
         """Kept out of the grid by an application rule, not by the user."""
@@ -602,7 +613,12 @@ class Controller:
                 self.active_spaces.setdefault(display.id, 0)
                 self.profile(display.id, self.active_spaces[display.id])
             changed = old_displays != {d.id: (d.work_area, d.dpi) for d in self.displays}
-            layout_changed=changed
+            # A virtual desktop switch renames the displays: not a change of the screens.
+            screens = lambda displays: {i.split('@desktop:', 1)[0]: v for i, v in displays.items()}
+            if old_displays and screens(old_displays) != screens({d.id: (d.work_area, d.dpi) for d in self.displays}):
+                self._last_display_change = self._screens_changed = time.monotonic()
+            settling = time.monotonic() - self._screens_changed < DISPLAY_SETTLE
+            layout_changed = changed or (self._reflow_due and not settling)
             closed = set(previous) - set(live)
             created = set(live) - set(previous)
             # HWND reuse must never restore a different application/process generation.
@@ -676,7 +692,13 @@ class Controller:
             released = self._bind_pending(auto and not self._interacting and self._swap_snapshot is None)
             layout_changed |= released
             changed |= previous_pending != set(self._pending)
-            if auto and self.running and not self.paused and layout_changed and not self._interacting and self._swap_snapshot is None:
+            if auto and self.running and not self.paused and layout_changed and settling:
+                # A display waking up goes through transient modes and work
+                # areas: arranged once it has settled, never on the way.
+                if not self._reflow_due:
+                    log.info('Automatic arrangement held while the displays settle')
+                self._reflow_due = True
+            elif auto and self.running and not self.paused and layout_changed and not self._interacting and self._swap_snapshot is None:
                 log.info('Automatic arrangement: closed %s, created %s, replaced %s, states %s',
                          sorted(closed), sorted(created), sorted(replaced), states)
                 # A window closed with "Close gaps when closing" off leaves its
@@ -776,6 +798,13 @@ class Controller:
                 except Exception:
                     log.exception("Slot guard failed")
             self._end_stale_gestures()
+            if (self._reflow_due and time.monotonic() - self._screens_changed >= DISPLAY_SETTLE and self.running
+                    and not self.paused and not self._interacting and self._swap_snapshot is None):
+                try:
+                    self.refresh(auto=True)
+                except Exception:
+                    self._reflow_due = False
+                    log.exception("Held arrangement failed")
             if self._raise_check is not None and time.monotonic() >= self._raise_check[3] + self._raise_check[2][0]:
                 try:
                     self._recheck_front()
@@ -1381,6 +1410,7 @@ class Controller:
             self._hidden_by_template.clear()
             self._manual_minimized.clear()
             self._floating.clear()
+            self._tile_rects.clear()
             self._space_target = None
             self.running, self.paused = False, False
             self.history.clear()
@@ -1657,6 +1687,7 @@ class Controller:
         return result
 
     def _reflow_all(self, include_new=False, compact=False, explicit=False, keep_gaps=False):
+        self._reflow_due = False
         if not getattr(self.backend,'desktop_known',True):
             self._condition_error('desktop','Cannot identify the current Windows desktop; arrangement is suspended.')
             return

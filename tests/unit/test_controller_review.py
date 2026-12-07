@@ -7,7 +7,7 @@ import tempfile
 import time
 import unittest
 
-from smartgrid.core.controller import Controller
+from smartgrid.core.controller import DISPLAY_SETTLE, Controller
 from smartgrid.core.models import (ApplicationRef, Assignment, Display, LayoutTemplate,
     Rect, SpaceProfile, Tile, WindowRecord, WindowRef)
 from smartgrid.platform.fake import FakeBackend
@@ -3459,3 +3459,70 @@ class SettingsAndHistoryTests(unittest.TestCase):
         controller.suspend_hotkeys(True)
         self.assertIsNone(controller._swap_snapshot)
         self.assertEqual(hotkeys.calls[-1],('unregister',))
+
+
+class ScreenWakeTests(unittest.TestCase):
+    """A display turned off and on goes through transient modes and work areas."""
+    TEAMS='aumid:msteams_8wekyb3d8bbwe!MSTeams'
+
+    def make(self, directory):
+        display=Display('d1','D',Rect(0,0,2560,1400),primary=True)
+        backend=FakeBackend([display],[record(1,self.TEAMS),record(2,'app'),record(3,'other')],[ApplicationRef(self.TEAMS,'Microsoft Teams')])
+        backend.auto_launch=False
+        controller=Controller(backend,Repository(directory))
+        controller.profiles[('d1',0)]=SpaceProfile('d1',0,assignments=[Assignment(self.TEAMS,1,True),Assignment('app',2),Assignment('other',3)])
+        controller.start()
+        return backend,controller
+
+    def test_a_tiled_teams_window_shrunk_small_is_not_taken_for_a_notification(self):
+        with tempfile.TemporaryDirectory() as directory:
+            backend,controller=self.make(directory)
+            backend.windows[1]=replace(backend.windows[1],rect=Rect(0,0,366,268));controller.refresh()
+            self.assertFalse(controller.always_floating(controller._window(1)))
+            self.assertEqual(controller.profile('d1',0).assignments[0].window_id,1)
+            self.assertEqual(controller.reserved_slots(),[])
+            # A Teams toast never tiled is still left alone.
+            backend.windows[4]=replace(record(4,self.TEAMS),rect=Rect(2100,1000,366,268));controller.refresh()
+            self.assertTrue(controller.always_floating(controller._window(4)))
+
+    def test_a_floated_teams_window_shrunk_small_is_a_notification_again(self):
+        with tempfile.TemporaryDirectory() as directory:
+            backend,controller=self.make(directory)
+            controller.stop()
+            backend.windows[1]=replace(backend.windows[1],rect=Rect(0,0,366,268));controller.refresh()
+            self.assertTrue(controller.always_floating(controller._window(1)))
+
+    def test_a_held_arrangement_survives_a_rescan_without_arrangement(self):
+        with tempfile.TemporaryDirectory() as directory:
+            backend,controller=self.make(directory)
+            backend.displays=[Display('d1','D',Rect(0,0,2560,1300),primary=True)];controller.refresh()
+            controller._screens_changed-=DISPLAY_SETTLE
+            controller.refresh(auto=False)
+            self.assertTrue(controller._reflow_due)
+            controller.refresh()
+            self.assertFalse(controller._reflow_due)
+            self.assertTrue(all(backend.windows[h].rect.height<=1300 for h in (1,2,3)))
+
+    def test_windows_are_arranged_once_the_display_has_settled(self):
+        with tempfile.TemporaryDirectory() as directory:
+            backend,controller=self.make(directory)
+            tiled={h:backend.windows[h].rect for h in (1,2,3)}
+            # Waking up: a transient small mode, then the real one again.
+            backend.displays=[Display('d1','D',Rect(0,0,800,560),primary=True)];controller.refresh()
+            self.assertEqual({h:backend.windows[h].rect for h in (1,2,3)},tiled)
+            self.assertTrue(controller._reflow_due)
+            backend.displays=[Display('d1','D',Rect(0,0,2560,1300),primary=True)];controller.refresh()
+            self.assertEqual({h:backend.windows[h].rect for h in (1,2,3)},tiled)
+            controller._screens_changed-=DISPLAY_SETTLE
+            controller.refresh()
+            self.assertFalse(controller._reflow_due)
+            rects=controller.resolved_rects('d1',0)
+            self.assertTrue(all(backend.windows[h].rect.height<=1300 for h in (1,2,3)))
+            self.assertEqual(len(rects),3)
+            self.assertEqual(controller.reserved_slots(),[])
+
+    def test_a_virtual_desktop_switch_is_not_held(self):
+        with tempfile.TemporaryDirectory() as directory:
+            backend,controller=self.make(directory)
+            backend.displays=[Display('d1@desktop:second','D',Rect(0,0,2560,1400),primary=True)];controller.refresh()
+            self.assertFalse(controller._reflow_due)
