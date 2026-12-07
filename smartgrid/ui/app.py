@@ -147,6 +147,30 @@ class DesktopUI:
                 if live and live.ref==reference and self.controller.backend.focus(reference.hwnd):
                     self.controller.begin_swap()
             return self.bridge.submit(swap)
+        if action=='toggle' and reference:
+            # A SmartGrid window in use (Studio, Preferences): the user did not
+            # come from the remembered window, it is left where it is.
+            own=any(w.isVisible() for w in self.windows.values())
+            def toggle():
+                controller=self.controller
+                with controller._lock:
+                    was_on=controller.running and not controller.paused
+                    controller.handle_action('toggle')
+                    if own or was_on or not controller.running or controller.paused: return
+                    # The tray menu left the taskbar in the foreground: no window would
+                    # look active. Activating the window the user came from brings its
+                    # border and its handle back together, through the foreground event;
+                    # activate() never changes its state (focus() restores a maximized one).
+                    try:
+                        controller.refresh(auto=False)
+                        live=controller._window(reference.hwnd)
+                        if (live and live.ref==reference and live.eligible and live.state!='minimized'
+                                and controller.backend.alive(reference.hwnd)
+                                and not controller.backend.is_minimized(reference.hwnd)):
+                            controller.backend.activate(reference.hwnd)
+                    except Exception:
+                        log.exception('The window used before the tray menu could not be activated')
+            return self.bridge.submit(toggle)
         self.bridge.submit('handle_action',action)
 
     def prepare_menu(self):

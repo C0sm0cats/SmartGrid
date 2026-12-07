@@ -474,6 +474,68 @@ class UITests(unittest.TestCase):
         ui.window_actions.close()
         ui.tray.hide()
 
+    def _tray_toggle_ui(self):
+        from smartgrid.ui.app import DesktopUI
+        ui=DesktopUI(self.controller,self.app);self.settle()
+        self.addCleanup(lambda:(ui.timer.stop(),ui.focus_frame.close(),ui.window_actions.close(),ui.tray.hide()))
+        self.controller.start();self.settle()
+        backend=self.controller.backend
+        hwnd=self.controller.profile('demo-primary',0).assignments[0].window_id
+        backend.focus(hwnd);self.settle()
+        ui._refresh_focus()
+        self.assertEqual(ui._last_app_window.hwnd,hwnd)
+        return ui,backend,hwnd
+
+    def _tray_toggle(self,ui,backend):
+        # Opening the tray menu puts the taskbar in the foreground.
+        backend.foreground_hwnd=None
+        ui.prepare_menu()
+        backend.operations.clear()
+        ui.dispatch('toggle');self.settle()
+        return [op for op in backend.operations if op[0] in ('focus','activate','show')]
+
+    def test_tray_toggle_on_refocuses_the_remembered_window(self):
+        ui,backend,hwnd=self._tray_toggle_ui()
+        self.assertEqual(self._tray_toggle(ui,backend),[])
+        self.assertFalse(self.controller.running)
+        self.assertEqual(self._tray_toggle(ui,backend),[('activate',hwnd)])
+        self.assertTrue(self.controller.running and not self.controller.paused)
+        self.assertEqual(backend.foreground(),hwnd)
+
+    def test_tray_toggle_on_skips_a_closed_minimized_or_ineligible_window(self):
+        from dataclasses import replace
+        ui,backend,hwnd=self._tray_toggle_ui()
+        self.assertEqual(self._tray_toggle(ui,backend),[])
+        original=backend.windows[hwnd]
+        backend.windows[hwnd]=replace(original,state='minimized')
+        self.assertEqual(self._tray_toggle(ui,backend),[])
+        self.assertTrue(self.controller.running)
+        self.assertEqual(self._tray_toggle(ui,backend),[])
+        backend.windows[hwnd]=replace(original,eligible=False)
+        self.assertEqual(self._tray_toggle(ui,backend),[])
+        self.assertTrue(self.controller.running)
+        self.assertEqual(self._tray_toggle(ui,backend),[])
+        del backend.windows[hwnd]
+        self.assertEqual(self._tray_toggle(ui,backend),[])
+        self.assertTrue(self.controller.running)
+
+    def test_tray_toggle_on_keeps_a_maximized_floating_window_maximized(self):
+        from dataclasses import replace
+        ui,backend,hwnd=self._tray_toggle_ui()
+        self.assertEqual(self._tray_toggle(ui,backend),[])
+        self.controller.settings.excluded_apps.append(backend.windows[hwnd].app_id)
+        backend.windows[hwnd]=replace(backend.windows[hwnd],state='maximized')
+        self.assertEqual(self._tray_toggle(ui,backend),[('activate',hwnd)])
+        self.assertEqual(backend.windows[hwnd].state,'maximized')
+
+    def test_tray_toggle_on_leaves_focus_alone_while_a_smartgrid_window_is_open(self):
+        ui,backend,hwnd=self._tray_toggle_ui()
+        self.assertEqual(self._tray_toggle(ui,backend),[])
+        ui.open('preferences');self.settle()
+        self.assertEqual(self._tray_toggle(ui,backend),[])
+        self.assertTrue(self.controller.running)
+        ui.windows['preferences'].close()
+
     def test_gesture_beat_runs_only_while_a_window_is_held(self):
         from smartgrid.ui.app import DesktopUI
         ui=DesktopUI(self.controller,self.app);self.settle()
