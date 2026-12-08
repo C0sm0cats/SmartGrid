@@ -21,6 +21,8 @@ class FakeBackend:
         self.failures = set()
         self.borders = {}
         self.styles = {}
+        # Windows given a resizable frame by force_resizable.
+        self.forced = set()
         self.operations = []
         # Windows whose rendering surfaces were checked, in order.
         self.realigned = []
@@ -66,6 +68,26 @@ class FakeBackend:
         self.borders[hwnd] = snapshot.get('border_color')
         self.operations.append(('restore', hwnd))
         self.emit('restored', hwnd)
+        return True
+
+    def force_resizable(self, hwnd):
+        """Called by a test: the fake places forced windows without it."""
+        style = self.styles.get(hwnd, 0)
+        if style & 0x00040000:
+            return False
+        self.styles[hwnd] = style | 0x00040000
+        self.forced.add(hwnd)
+        return True
+
+    def unforce(self, hwnd, snapshot):
+        if hwnd not in self.forced:
+            return False
+        self.forced.discard(hwnd)
+        style = self.styles.get(hwnd, 0)
+        if not snapshot or not self.alive(hwnd) or snapshot.get('style', 0x00040000) & 0x00040000 or not style & 0x00040000:
+            return False
+        self.styles[hwnd] = style & ~0x00040000
+        self.operations.append(('unforce', hwnd))
         return True
 
     def min_size(self, hwnd):

@@ -38,7 +38,7 @@ DEFAULT_HOTKEYS = {
     "toggle": "Ctrl+Alt+T", "arrange": "Ctrl+Alt+R", "studio": "Ctrl+Alt+P",
     "quick_switcher": "Ctrl+Alt+L", "swap": "Ctrl+Alt+S", "float": "Ctrl+Alt+F",
     "undo": "Ctrl+Alt+Z", "redo": "Ctrl+Alt+Y", "space1": "Ctrl+Alt+Shift+1",
-    "space2": "Ctrl+Alt+Shift+2", "space3": "Ctrl+Alt+Shift+3", "stop": "Ctrl+Alt+Q",
+    "space2": "Ctrl+Alt+Shift+2", "space3": "Ctrl+Alt+Shift+3",
     # AltGr is Ctrl+Alt for Windows: Ctrl+Alt+2/3 would swallow AltGr+2 (~) and
     # AltGr+3 (#) on AZERTY keyboards, so the space shortcuts add Shift.
     # Ctrl+Win+Left/Right switches Windows
@@ -50,6 +50,8 @@ DEFAULT_HOTKEYS = {
 RETIRED_HOTKEYS = {"focus_left": "Ctrl+Win+Left", "focus_right": "Ctrl+Win+Right",
                    "focus_up": "Ctrl+Win+Up", "focus_down": "Ctrl+Win+Down",
                    "space1": "Ctrl+Alt+1", "space2": "Ctrl+Alt+2", "space3": "Ctrl+Alt+3"}
+# Actions that no longer exist: a saved shortcut is never registered.
+REMOVED_HOTKEYS = ("stop",)
 
 
 def minimized_snapshot(snapshot, hidden=False):
@@ -218,7 +220,6 @@ class Controller:
                     'created_utc':entry['created_utc'],'created':time.monotonic()-max(0,time.time()-entry['created_utc'])}
         self._session_signature=None
         self._desktop_id=getattr(backend,'desktop_id',None)
-        self._restored_hidden = set()
         # The windows of the tiles are not written before they are found again.
         self._session_ready = False
         self.refresh(auto=False)
@@ -243,7 +244,7 @@ class Controller:
         for entry in entries:
             window=self._window(entry['hwnd'])
             if (window is None or window.ref.pid!=entry['pid'] or self._process_key(window.ref)!=entry['process']
-                    or window.app_id!=entry['app_id'] or not self._eligible(window)
+                    or window.app_id!=entry['app_id'] or not self._eligible(window,placed=True)
                     or entry['display_id'] not in (window.display_id,window.display_id.split('@desktop:',1)[0])):
                 continue
             profile=self.profiles.get((window.display_id,entry['space']))
@@ -253,8 +254,24 @@ class Controller:
                     or any(a and a.window_id==window.ref.hwnd for a in profile.assignments)):
                 continue
             assignment.window_id=window.ref.hwnd;bound.add(window.ref.hwnd)
-            if entry['space']!=self.active_spaces.get(window.display_id,0):
-                self._restored_hidden.add(window.ref.hwnd)
+        for hwnd in bound:
+            window=self._window(hwnd)
+            space=self.active_spaces.get(window.display_id,0)
+            active=self.profiles.get((window.display_id,space))
+            if active and any(a and a.window_id==hwnd for a in active.assignments):
+                continue
+            if window.state=="minimized":
+                # Quitting leaves the windows of hidden spaces minimized: they are
+                # parked again, so showing their space brings them back.
+                self._parked.add(hwnd)
+                continue
+            # Shown again meanwhile, through the taskbar: it joins the displayed
+            # space at the next arrangement, as it does while SmartGrid runs.
+            for (display_id,other),profile in self.profiles.items():
+                if display_id==window.display_id and other!=space:
+                    for assignment in profile.assignments:
+                        if assignment and assignment.window_id==hwnd:
+                            assignment.window_id=None
         return bound
 
     def _bind_restored_profiles(self, entries=()):
@@ -305,9 +322,13 @@ class Controller:
         return next((w for w in candidates if w.state=='normal'),next(iter(candidates),None))
 
     def _migrate_hotkeys(self):
-        """Replace retired default shortcuts that the user never changed."""
+        """Replace retired default shortcuts that the user never changed, and
+        drop the shortcuts of actions that no longer exist."""
         from smartgrid.platform.windows.hotkeys import parse_shortcut
         changed = False
+        for action in REMOVED_HOTKEYS:
+            if self.settings.hotkeys.pop(action, None) is not None:
+                changed = True
         for action, old in RETIRED_HOTKEYS.items():
             value = self.settings.hotkeys.get(action)
             try:
@@ -425,7 +446,7 @@ class Controller:
         if not getattr(self.backend,'desktop_known',True):
             raise ValueError('Cannot identify the current Windows desktop; arrangement is suspended.')
 
-    def _ruled_out(self, window):
+    def _ruled_out(self, window, placed=False):
         """Always floating, or a built-in exclusion whose Always floating box was not unticked."""
         if window.app_id in self.settings.included_apps:
             return False
@@ -440,10 +461,9 @@ class Controller:
         name = self._app_names[1].get(window.app_id) or app_display_name(window.app_id)
         words = overlay_words(self.settings.overlay_words_added, self.settings.overlay_words_removed)
         # A window placed in a tile is never taken for a notification by its
-        # size: a small tile (a display waking up) must not rule it out.
-        hwnd = window.ref.hwnd
-        tiled = (hwnd in self._tile_rects and hwnd not in self._floating
-                 and any(a and a.window_id == hwnd for p in self.profiles.values() for a in p.assignments))
+        # size: a small tile (a display waking up, tiling turned off and on
+        # again) must not rule it out.
+        tiled = placed or self._assigned(window.ref.hwnd)
         width, height = (0, 10**6) if tiled else (window.rect.width, window.rect.height)
         return bool(excluded_app(name, words) or
                     excluded_window(window.title, window.app_id, width, height, words))
@@ -452,15 +472,22 @@ class Controller:
         """Kept out of the grid by an application rule, not by the user."""
         return window.ref.hwnd not in self._floating and self._ruled_out(window)
 
-    def _eligible(self, window):
+    def _assigned(self, hwnd):
+        """In a tile of some space, and not floated by the user."""
+        return hwnd not in self._floating and any(
+            a and a.window_id == hwnd for p in self.profiles.values() for a in p.assignments)
+
+    def _eligible(self, window, placed=False):
+        """placed: the window is known to have been in a tile (a restart)."""
         if not window.eligible or window.ref.hwnd in self._floating:
             return False
         # A small window is not taken into the grid; one already placed in a
-        # small tile stays there.
-        if (window.state == "normal" and window.ref.hwnd not in self._tile_rects
-                and min(window.rect.width, window.rect.height) <= SMALL_WINDOW):
+        # small tile stays there, also once tiling was turned off and on again.
+        if (window.state == "normal" and not placed and window.ref.hwnd not in self._tile_rects
+                and min(window.rect.width, window.rect.height) <= SMALL_WINDOW
+                and not self._assigned(window.ref.hwnd)):
             return False
-        return not self._ruled_out(window)
+        return not self._ruled_out(window, placed)
 
     def _covered(self, display_id, hwnd=None):
         """A maximized or fullscreen window (other than hwnd) hides the
@@ -1342,14 +1369,29 @@ class Controller:
                         assignment.window_id = None
         self._suppress_events_until = time.monotonic() + 0.5
         failures = []
+        # The windows of the tiles displayed go back into their tile, placed
+        # as an arrangement places them: a window kept below its minimum size
+        # is not put back by its saved state alone, and the slot guard would
+        # then return it to the tile it had before the undo.
+        tiles = self._restored_tiles(snapshot)
+        moved = {}
         for hwnd, (reference, state) in snapshot["windows"].items():
             window = self._window(hwnd)
             if window and window.ref == reference and self.backend.alive(hwnd):
-                if not self.backend.restore(hwnd, state):
-                    failures.append(hwnd)
-                elif hwnd in self._tile_rects:
-                    # Undo and redo put windows back without an arrangement:
-                    # their tile is where they now are, for the slot guard.
+                held = hwnd in tiles and tiles[hwnd][4]
+                if held and self._only_moved(hwnd, state):
+                    # Nothing but its position to put back: moved once, into
+                    # its tile, below.
+                    moved[hwnd] = state
+                elif not self.backend.restore(hwnd, state):
+                    if hwnd in tiles:
+                        # Forced into its tile, below; that placement tells.
+                        moved[hwnd] = None
+                    else:
+                        failures.append(hwnd)
+                elif hwnd in self._tile_rects and not held:
+                    # Put back where it was, out of a tile or of its own: for
+                    # the slot guard, its tile is where it now is.
                     rect = self.backend.window_rect(hwnd)
                     if rect:
                         self._tile_rects[hwnd] = (self._tile_rects[hwnd][0], rect)
@@ -1361,8 +1403,97 @@ class Controller:
                 self.drafts.pop(key);self._draft_histories.pop(key,None)
         self._save()
         self.refresh(auto=False)
+        if tiles:
+            placed, refused = self._place_restored(tiles, moved)
+            failures += refused
+            if placed:
+                self.refresh(auto=False)
         self.status = "Arrangement restored." if not failures else "Partially restored: some windows refused placement."
         self._notify()
+
+    def _restored_tiles(self, snapshot):
+        """For an undo or a redo, each window of the arrangements displayed:
+        its display, its tile, its reference, where the snapshot has it, and
+        whether that is in its tile. None while tiling is off or paused. A
+        window that was elsewhere (moved since its arrangement) goes back
+        where it was by its saved state, and into its tile only when that
+        state is refused."""
+        if not self.running or self.paused or not getattr(self.backend, 'desktop_known', True):
+            return {}
+        tiles = {}
+        for display in self.displays:
+            profile = self.profiles.get((display.id, self.active_spaces.get(display.id, 0)))
+            if profile is None or any(w.display_id == display.id and w.state == "fullscreen" for w in self.windows):
+                continue
+            for assignment, rect in zip(profile.assignments, self._profile_rects(profile)):
+                hwnd = assignment.window_id if assignment else None
+                window = self._window(hwnd)
+                if (window and hwnd not in self._floating and hwnd not in self._manual_minimized
+                        and hwnd not in self._hidden_by_template and self._eligible(window)):
+                    state = (snapshot["windows"].get(hwnd) or (None, None))[1]
+                    saved = Rect(*state["rect"]) if state and state.get("rect") else None
+                    tiles[hwnd] = (display.id, rect, window.ref, saved, bool(saved and self._close(saved, rect, 8)))
+        return tiles
+
+    def _only_moved(self, hwnd, state):
+        """The window differs from its saved state by its position and size only."""
+        current = self.backend.snapshot(hwnd)
+        if not current or not state:
+            return False
+        expected = {**state, "rect": current.get("rect")}
+        if state.get("placement") and current.get("placement"):
+            expected["placement"] = {**state["placement"], "normal": current["placement"].get("normal")}
+        return expected == current
+
+    def _place_restored(self, tiles, moved):
+        """Place the windows of an undo or a redo in their tiles. moved: the
+        saved state of those not put back yet, None for one that refused it.
+        Returns whether a window was moved, and the windows that refused."""
+        placed, refused = False, []
+        maximized = getattr(self.backend, "is_maximized", lambda h: False)
+        minimized = getattr(self.backend, "is_minimized", lambda h: False)
+        self._placing += 1
+        self._notify_placing()
+        try:
+            for hwnd, (display_id, rect, reference, saved, held) in tiles.items():
+                if not held and hwnd not in moved:
+                    # Back where it was, out of its tile, by its saved state.
+                    continue
+                window = self._window(hwnd)
+                if not window or window.ref != reference or not self.backend.alive(hwnd):
+                    continue
+                state = moved.get(hwnd)
+                failed = hwnd in moved and state is None
+                if not failed and (window.state != "normal" or maximized(hwnd) or minimized(hwnd)):
+                    # Minimized or maximized, as it was: its state is enough.
+                    if state and not self.backend.restore(hwnd, state):
+                        refused.append(hwnd)
+                    continue
+                self._tile_rects[hwnd] = (display_id, rect)
+                current = self.backend.window_rect(hwnd)
+                if self._close(current, rect):
+                    self._guard_released.discard(hwnd);self._guard_fixed.pop(hwnd, None)
+                    continue
+                if saved and self._close(current, saved) and window.state == "normal" and not maximized(hwnd) and not minimized(hwnd):
+                    # A few pixels off its tile, as it was: not moved again.
+                    continue
+                placed = True
+                self._placed_at[hwnd] = time.monotonic()
+                self._guard_released.discard(hwnd);self._guard_fixed.pop(hwnd, None)
+                if self.backend.place(hwnd, rect, timeout=self.settings.tile_timeout,
+                                      retries=self.settings.tile_retries, force=self.settings.force_resize):
+                    continue
+                # Not forced into its tile (an application minimum size): back
+                # where it was, as far as its saved state goes.
+                if not (state and self.backend.restore(hwnd, state)):
+                    last = getattr(self.backend, 'last_result', None)
+                    log.warning('Undo: placement of %s refused: %s', hwnd, getattr(last, 'reason', '') or 'unknown')
+                    refused.append(hwnd)
+        finally:
+            self._placing -= 1
+        # The moves made here are not taken for the user's.
+        self._suppress_events_until = time.monotonic() + .6
+        return placed, refused
 
     def start(self):
         with self._lock:
@@ -1373,26 +1504,9 @@ class Controller:
             self.history.push(self._snapshot())
             self.running, self.paused = True, False
             self._bind_pending()
-            self._park_restored_hidden()
             self._reflow_all(include_new=True, explicit=True)
             self.status = self.last_result.summary
             self._notify()
-
-    def _park_restored_hidden(self):
-        """Windows of a hidden space, shown when SmartGrid quit: put aside again
-        at the first start after a restart."""
-        for hwnd in self._restored_hidden:
-            window = self._window(hwnd)
-            if window is None or window.state != "normal" or not self._eligible(window):
-                continue
-            active = self.active_spaces.get(window.display_id, 0)
-            spaces = {s for (d, s), p in self.profiles.items() if d == window.display_id
-                      for a in p.assignments if a and a.window_id == hwnd}
-            if spaces and active not in spaces:
-                self._capture(hwnd)
-                if self.backend.minimize(hwnd):
-                    self._parked.add(hwnd)
-        self._restored_hidden.clear()
 
     def pause(self):
         with self._lock:
@@ -1413,6 +1527,9 @@ class Controller:
             self._notify()
 
     def stop(self):
+        """Tiling off: every window stays where it is, in its tile or minimized
+        for a hidden space. What is known of the windows is kept, so tiling
+        turned on again carries on."""
         with self._lock:
             self._generation += 1
             self._cancel_pending()
@@ -1421,26 +1538,31 @@ class Controller:
             if self._swap_snapshot is not None:
                 self.finish_swap(False)
             self.refresh(auto=False)
-            failures = []
-            for hwnd, (reference, state) in self._originals.items():
+            # Only the resizable frame SmartGrid gave a window is taken back.
+            unforce = getattr(self.backend, "unforce", None)
+            for hwnd, (reference, state) in self._originals.items() if unforce else ():
                 window = self._window(hwnd)
                 if window and window.ref == reference and self.backend.alive(hwnd):
-                    if not self.backend.restore(hwnd, self._original_kept_out_of_sight(window, state)):
-                        failures.append(hwnd)
-            self._originals = {hwnd: value for hwnd, value in self._originals.items() if hwnd in failures}
-            self._parked.clear()
-            self._hidden_by_template.clear()
-            self._manual_minimized.clear()
-            self._floating.clear()
+                    try:
+                        unforce(hwnd, state)
+                    except Exception:
+                        log.exception("Frame of %s could not be put back", hwnd)
+            if self._topmost_check is not None:
+                # Settled now: on quitting, nothing reads it again later.
+                hwnd = self._topmost_check[0]
+                self._topmost_check = None
+                if self.backend.alive(hwnd) and self.backend.is_topmost(hwnd):
+                    self.backend.drop_topmost(hwnd)
+            # No window is raised, so none made always on top, after this.
+            self._raise_check = None
             self._tile_rects.clear()
             self._space_target = None
             self.running, self.paused = False, False
             self.history.clear()
             self._clear_border()
-            self.status = "Windows restored." if not failures else "Stopped; some windows could not be restored."
+            self.status = "Tiling off — windows left in place."
             self._save()
             self._notify()
-            return not failures
 
     def _original_kept_out_of_sight(self, window, snapshot):
         """The state from before tiling, for a window given back to the user.
@@ -1460,11 +1582,15 @@ class Controller:
             return
         self._closed = True
         self._stop_event.set()
-        self.stop()
-        if self._hotkeys:
-            self._hotkeys.unregister()
-            self._hotkeys.stop()
-        self.backend.stop()
+        try:
+            self.stop()
+        finally:
+            try:
+                if self._hotkeys:
+                    self._hotkeys.unregister()
+                    self._hotkeys.stop()
+            finally:
+                self.backend.stop()
         if self._thread and self._thread is not threading.current_thread():
             self._thread.join(timeout=3)
 
@@ -1911,7 +2037,7 @@ class Controller:
                      and (contexts is not None or key[0] in {d.id for d in self.displays})}
             if not dirty:
                 self.last_result=ApplyResult()
-                self.status="Nothing to apply. Use Arrange windows to arrange open windows."
+                self.status="Nothing to apply. Turn Tiling on to arrange open windows."
                 self._notify()
                 return self.last_result
             # Validate all contexts first: invalid draft must not half-apply earlier ones.
@@ -2435,7 +2561,7 @@ class Controller:
             if self._swap_snapshot:
                 return self.finish_swap(True)
             if not self.running or self.paused:
-                raise ValueError("Turn on Arrange windows before swap mode.")
+                raise ValueError("Turn Tiling on before swap mode.")
             self._swap_hwnd = getattr(self.backend, "foreground", lambda: None)()
             if self._window(self._swap_hwnd) is None:
                 raise ValueError("Select a tiled window.")
@@ -3299,7 +3425,7 @@ class Controller:
             elif action == "quit":
                 self.quit()
             return
-        if self._interacting and (action in ("arrange", "swap", "float", "undo", "redo", "toggle", "pause", "stop")
+        if self._interacting and (action in ("arrange", "swap", "float", "undo", "redo", "toggle", "pause")
                                   or action.startswith(("space", "swap_"))):
             # A shortcut pressed while a window is held would move windows
             # under the gesture (the held one minimized by a space switch,
@@ -3320,8 +3446,6 @@ class Controller:
             return self.undo()
         if action == "redo":
             return self.redo()
-        if action == "stop":
-            return self.stop()
         if action == "recycle_bin":
             import os
             if os.name == "nt":

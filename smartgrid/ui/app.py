@@ -64,7 +64,7 @@ class DesktopUI:
         apply_theme(studio_settings(controller.settings),target=self.menu)
         # Text rows are labels, not greyed actions, so they never read as unavailable commands.
         self.status_item=self._label_row('SmartGrid  ·  PAUSED','status')
-        self.toggle = self.add('Arrange windows', 'toggle');self.toggle.setCheckable(True)
+        self.toggle = self.add('Tiling', 'toggle');self.toggle.setCheckable(True)
         self.menu.addSeparator()
         self.display_anchor=self.menu.addSeparator()
         self.display_menus={};self._display_signature=None
@@ -80,11 +80,9 @@ class DesktopUI:
         self.add('Change layout…','quick_switcher')
         self.add('Layout Studio…','studio')
         self.add('Preferences','preferences')
+        self.add('Open Windows Recycle Bin','recycle_bin')
         self.menu.addSeparator()
-        self.stop_action=self.add('Stop and restore windows','stop')
-        advanced=self.menu.addMenu('Windows tools')
-        self.add('Open Windows Recycle Bin','recycle_bin',advanced)
-        self.add('Quit and restore windows','quit',advanced)
+        self.add('Quit','quit')
         self.menu.aboutToShow.connect(self.prepare_menu)
         self.tray.setContextMenu(self.menu)
         self.tray.activated.connect(lambda reason: self.open('studio') if reason == QSystemTrayIcon.ActivationReason.DoubleClick else None)
@@ -267,7 +265,6 @@ class DesktopUI:
         self.undo_action.setEnabled(controller.running and controller.history.can_undo)
         self.redo_action.setEnabled(controller.running and controller.history.can_redo)
         self.arrange_action.setEnabled(controller.running)
-        self.stop_action.setEnabled(controller.running)
         if controller.last_error != self.last_error:
             if controller.last_error: self.error(controller.last_error)
             else: self.last_error = ''
@@ -770,27 +767,17 @@ class DesktopUI:
         self.focus_frame.show_for(window.ref,logical,controller.settings.visual_duration(140),restack)
 
     def request_quit(self):
-        """Restore the windows, then always quit: a window that could not be put
-        back exactly is reported, but never keeps SmartGrid running."""
+        """Quit and leave every window where it is. A shutdown that fails never
+        keeps SmartGrid running."""
         if self.quitting:
             return
         self.quitting = True
         def shutdown():
-            restored = True
-            try:
-                restored = self.controller.stop()
-            except Exception:
-                log.exception('Restoring windows before quitting failed')
-                restored = False
             try:
                 self.controller.quit()
             except Exception:
                 log.exception('Shutdown did not complete cleanly')
-            return restored
-        def done(restored):
-            if restored is False:
-                self.tray.showMessage('SmartGrid', 'Some windows could not be restored exactly.',
-                                      QSystemTrayIcon.MessageIcon.Warning, 3000)
+        def done(_result):
             self.app.quit()
         future = self.bridge.submit(shutdown, on_success=done)
         # Never stay running if the shutdown hangs or fails.

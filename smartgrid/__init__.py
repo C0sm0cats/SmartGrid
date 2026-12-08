@@ -1,3 +1,3 @@
-"""SmartGrid: reversible Windows tiling with an interactive layout studio."""
+"""SmartGrid: Windows tiling with an interactive layout studio."""
 
-__version__ = "2.0.52"
+__version__ = "2.0.53"

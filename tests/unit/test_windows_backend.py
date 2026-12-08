@@ -459,6 +459,62 @@ class ForcedResizeTests(TestCase):
         self.assertEqual(calls[0][-1] & 0x0020, 0x0020)
         self.assertFalse(backend.force_resizable(10))
 
+    def unforcing(self, style, hung=False, forced=True, alive=True):
+        from types import SimpleNamespace
+        backend = WindowsBackend.__new__(WindowsBackend)
+        styles, calls = {'value': style}, []
+        backend.alive = lambda hwnd: alive
+        if forced: backend._forced = {10}
+        backend.api = SimpleNamespace(GetWindowLong=lambda hwnd, index: styles['value'],
+                                      SetWindowLong=lambda hwnd, index, value: styles.update(value=value),
+                                      SetWindowPos=lambda *args: calls.append(args) or 1,
+                                      IsHungAppWindow=lambda hwnd: hung)
+        return backend, styles, calls
+
+    def test_unforce_clears_only_the_frame_it_added(self):
+        # Visible, captioned, minimize box: styles the window changed itself stay.
+        backend, styles, calls = self.unforcing(0x10C40000 | 0x00020000)
+        self.assertTrue(backend.unforce(10, {'style': 0x00C00000}))
+        self.assertEqual(styles['value'], 0x10C00000 | 0x00020000)
+        # SWP_ASYNCWINDOWPOS|SWP_FRAMECHANGED|SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE, nothing else.
+        self.assertEqual([call[-1] for call in calls], [0x4000 | 0x0020 | 0x0002 | 0x0001 | 0x0004 | 0x0010])
+        self.assertEqual(backend._forced, set())
+        self.assertFalse(backend.unforce(10, {'style': 0x00C00000}))
+        self.assertEqual(len(calls), 1)
+
+    def test_only_a_frame_actually_added_is_recorded_and_taken_back(self):
+        # Fixed-size: forced, recorded, then unforced once.
+        backend, styles, calls = self.unforcing(0x10C00000, forced=False)
+        self.assertTrue(backend.force_resizable(10))
+        self.assertEqual(backend._forced, {10})
+        self.assertTrue(backend.unforce(10, {'style': 0x00C00000}))
+        self.assertEqual((styles['value'], backend._forced), (0x10C00000, set()))
+        # Resizable but maximized: its style is changed, no frame is added.
+        backend, styles, calls = self.unforcing(0x10C40000 | 0x01000000, forced=False)
+        self.assertTrue(backend.force_resizable(10))
+        self.assertFalse(getattr(backend, '_forced', set()))
+        # Resizable, not recorded: left alone whatever the snapshot says.
+        backend, styles, calls = self.unforcing(0x10C40000, forced=False)
+        self.assertFalse(backend.unforce(10, {'style': 0x00C00000}))
+        self.assertEqual((styles['value'], calls), (0x10C40000, []))
+
+    def test_a_window_that_does_not_answer_keeps_its_record(self):
+        backend, styles, calls = self.unforcing(0x10C40000, hung=True)
+        self.assertFalse(backend.unforce(10, {'style': 0x00C00000}))
+        self.assertEqual((styles['value'], calls, backend._forced), (0x10C40000, [], {10}))
+        backend, styles, calls = self.unforcing(0x10C40000, alive=False)
+        self.assertFalse(backend.unforce(10, {'style': 0x00C00000}))
+        self.assertEqual((calls, backend._forced), ([], set()))
+
+    def test_unforce_leaves_windows_it_did_not_force(self):
+        for style, snapshot, hung in ((0x10C40000, {'style': 0x00C40000}, False),  # resizable before tiling
+                                      (0x10C00000, {'style': 0x00C00000}, False),  # never forced
+                                      (0x10C40000, {}, False), (0x10C40000, {'rect': None}, False),
+                                      (0x10C40000, {'style': 0x00C00000}, True)):  # does not answer
+            backend, styles, calls = self.unforcing(style, hung)
+            self.assertFalse(backend.unforce(10, snapshot))
+            self.assertEqual((styles['value'], calls), (style, []))
+
 
 class ForcedPlacementFlagTests(TestCase):
     def test_forced_placement_skips_minimum_size_enforcement(self):

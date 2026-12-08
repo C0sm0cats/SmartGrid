@@ -26,11 +26,11 @@ SmartGrid is a tray application written in Python with Qt (PySide6) and the nati
 - **Drag to snap:** move a tiled window by its title bar, see the translucent target with *Swap · App*, *Move here* or *Insert*, and release. Same-display drops swap, and an unpinned window dropped on the empty tile pinned for its app takes it; cross-display drops fill the empty tile you aim at (unless it is reserved for another app), or the empty tile pinned for the app, and otherwise insert the window; both displays reflow.
 - **Directional focus:** press Ctrl+Alt+arrow to activate a neighboring tiled window without moving it.
 - **Linked tile resize:** drag a shared window edge or corner to resize neighboring tiles live: neighbors follow the pointer as live images and take their new tiles when you release. Resizing continues into further tiles when a neighbor reaches its minimum size. Proportions are kept for that display, space and layout. Arrange again (Ctrl+Alt+R) resets them.
-- **Three spaces per display:** independent window groups within each Windows virtual desktop. Switching parks windows with native minimization; stopping reveals and restores them.
-- **Force into tiles:** windows that refuse to be resized get a resizable frame and are sized into their tile. Original window styles are restored when tiling stops.
+- **Three spaces per display:** independent window groups within each Windows virtual desktop. Switching parks windows with native minimization. Turning tiling off or quitting leaves the windows of hidden spaces minimized in the taskbar.
+- **Force into tiles:** windows that refuse to be resized get a resizable frame and are sized into their tile. That frame is taken back when tiling is turned off or SmartGrid quits; the window keeps its place and size.
 - **Stay in control:** floating windows, per-app rules, configurable compaction, maximize/fullscreen freeze, a focused-window outline that follows the Windows accent color, a window action palette (float, minimize, maximize, close), animated guides, and ten-level arrangement undo.
 - **Pinned slots:** a card marks a reserved tile when its app is minimized, floating, or closed. Click it to restore, retile, or reopen the app.
-- **Tray menu:** status, **Arrange windows**, one submenu per display with its three spaces, focused-window actions (float, swap, undo, redo), **Arrange again**, **Change layout…**, **Layout Studio…**, **Preferences** and **Stop and restore windows**. The **Windows tools** submenu adds **Open Windows Recycle Bin** and **Quit and restore windows**.
+- **Tray menu:** status, **Tiling** (on/off), one submenu per display with its three spaces, focused-window actions (float, swap, undo, redo), **Arrange again**, **Change layout…**, **Layout Studio…**, **Preferences**, **Open Windows Recycle Bin** and **Quit**. Turning **Tiling** off, or choosing **Quit**, leaves every window where it is.
 - **Import and export:** save named layouts and per-space profiles as a JSON file from Preferences, then import them on another installation without replacing existing ones.
 
 ## Install
@@ -41,7 +41,7 @@ Requires Windows 10 or 11 and [Python 3.11 or later for Windows](https://www.pyt
 2. Double-click **`smartgrid.bat`**. On first run it creates a `.venv`, installs PySide6 and Pillow (a few minutes, Internet required), adds a **SmartGrid** shortcut to the Desktop, and starts SmartGrid.
 3. From then on, start SmartGrid from the **Desktop shortcut**. It runs without a console; its icon appears in the notification area (on Windows 11 it may be behind the **^** arrow of the taskbar).
 
-Open the tray icon, or press **Ctrl+Alt+T** to begin arranging. **Ctrl+Alt+P** opens Layout Studio. Stop with **Ctrl+Alt+Q** to restore the original window geometry.
+Open the tray icon, or press **Ctrl+Alt+T** to begin arranging. **Ctrl+Alt+P** opens Layout Studio. Press **Ctrl+Alt+T** again to turn tiling off: every window stays where it is, and the windows of hidden spaces stay minimized in the taskbar. **Ctrl+Alt+Z** right after enabling tiling puts the windows back where they were.
 
 Notes:
 
@@ -58,7 +58,7 @@ py -3 -m venv .venv
 .venv\Scripts\pythonw smartgrid.py
 ```
 
-Settings, profiles, saved layouts and the log (`smartgrid.log`) are stored in `%LOCALAPPDATA%\SmartGrid`. To remove SmartGrid, choose **Windows tools → Quit and restore windows** in the tray menu, then delete the project folder, the Desktop shortcut and `%LOCALAPPDATA%\SmartGrid`.
+Settings, profiles, saved layouts and the log (`smartgrid.log`) are stored in `%LOCALAPPDATA%\SmartGrid`. To remove SmartGrid, choose **Quit** in the tray menu, then delete the project folder, the Desktop shortcut and `%LOCALAPPDATA%\SmartGrid`.
 
 ## Shortcuts
 
@@ -66,7 +66,7 @@ All shortcuts can be changed or disabled in Preferences. A shortcut must include
 
 | Shortcut | Action |
 |---|---|
-| Ctrl+Alt+T | Start / stop tiling and restore |
+| Ctrl+Alt+T | Turn tiling on / off (windows stay in place) |
 | Ctrl+Alt+P | Layout Studio |
 | Ctrl+Alt+L | Change layout |
 | Ctrl+Alt+R | Arrange again and reset manually resized tile proportions |
@@ -76,7 +76,6 @@ All shortcuts can be changed or disabled in Preferences. A shortcut must include
 | Ctrl+Alt+Z | Undo the last arrangement |
 | Ctrl+Alt+Y | Redo the last undone arrangement |
 | Ctrl+Alt+Shift+1 / 2 / 3 | Switch space on the focused display |
-| Ctrl+Alt+Q | Stop and restore windows |
 
 **Swap mode:** Ctrl+Alt+S starts a mode in which plain arrow keys exchange window positions; arrows on the window edges show the possible moves. Enter (or Ctrl+Alt+S again) keeps the changes; Escape cancels them.
 

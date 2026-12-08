@@ -466,13 +466,47 @@ class UITests(unittest.TestCase):
         self.settle()
         self.assertTrue(ui.windows['studio'].isVisible())
         self.assertFalse(self.controller.running)
-        ui.add('Test', 'stop').trigger()
+        ui.toggle.trigger()
+        self.settle()
+        self.assertTrue(self.controller.running)
+        ui.toggle.trigger()
         self.settle()
         self.assertFalse(self.controller.running)
+        self.assertEqual(self.controller.status,'Tiling off — windows left in place.')
         ui.timer.stop()
         ui.focus_frame.close()
         ui.window_actions.close()
         ui.tray.hide()
+
+    def test_tray_menu_ends_with_a_plain_quit_and_has_no_windows_tools(self):
+        from smartgrid.ui.app import DesktopUI
+        ui=DesktopUI(self.controller,self.app);self.settle()
+        self.addCleanup(lambda:(ui.timer.stop(),ui.focus_frame.close(),ui.window_actions.close(),ui.tray.hide()))
+        ui.prepare_menu()
+        actions=ui.menu.actions();texts=[a.text() for a in actions]
+        self.assertEqual(texts[-1],'Quit');self.assertTrue(actions[-2].isSeparator())
+        self.assertEqual(texts[-4:-2],['Preferences','Open Windows Recycle Bin'])
+        submenus=[a.menu().title() for a in actions if a.menu()]
+        self.assertNotIn('Windows tools',submenus)
+        self.assertFalse([t for t in texts if 'restore' in t.lower() or t.startswith('Stop')])
+        self.assertFalse(hasattr(ui,'stop_action'))
+
+    def test_quit_leaves_every_window_in_place(self):
+        from smartgrid.ui.app import DesktopUI
+        ui=DesktopUI(self.controller,self.app);self.settle()
+        self.addCleanup(lambda:(ui.timer.stop(),ui.focus_frame.close(),ui.window_actions.close(),ui.tray.hide()))
+        self.controller.start();self.settle()
+        backend=self.controller.backend
+        before=dict(backend.windows);backend.operations.clear()
+        quits=[];self.app.quit,quit=lambda:quits.append(1),self.app.quit
+        self.addCleanup(lambda:setattr(self.app,'quit',quit))
+        ui.request_quit()
+        for _ in range(100):
+            if quits: break
+            self.settle()
+        self.assertTrue(quits);self.assertTrue(self.controller._closed)
+        self.assertEqual(backend.windows,before)
+        self.assertFalse([o for o in backend.operations if o[0] in ('restore','place','show','minimize')])
 
     def _tray_toggle_ui(self):
         from smartgrid.ui.app import DesktopUI
@@ -697,7 +731,7 @@ class UITests(unittest.TestCase):
         self.assertEqual(library.search.text(),'editor')
         self.assertIs(library.apps.item(0),original)
 
-    def test_studio_activation_and_deactivation_restore_original_desktop(self):
+    def test_studio_activation_then_deactivation_leaves_the_windows_in_their_tiles(self):
         original={h:w.rect for h,w in self.controller.backend.windows.items()}
         studio=Studio(self.controller);self.widgets.append(studio)
         studio.show()
@@ -705,11 +739,13 @@ class UITests(unittest.TestCase):
         self.settle()
         self.assertTrue(self.controller.running)
         self.assertEqual(len(self.controller.last_result.placed),4)
-        self.assertEqual(studio.toggle_button.text(),'Arrange windows')
+        self.assertEqual(studio.toggle_button.text(),'Tiling')
+        tiled={h:w.rect for h,w in self.controller.backend.windows.items()}
+        self.assertNotEqual(tiled,original)
         studio.toggle_button.click()
         self.settle()
         self.assertFalse(self.controller.running)
-        self.assertEqual({h:w.rect for h,w in self.controller.backend.windows.items()},original)
+        self.assertEqual({h:w.rect for h,w in self.controller.backend.windows.items()},tiled)
 
     def test_current_preview_matches_adaptive_desktop_and_new_template_stays_independent(self):
         self.controller.profile('demo-primary',0).preset='5x5'

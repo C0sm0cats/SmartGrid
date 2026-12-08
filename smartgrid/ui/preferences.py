@@ -25,7 +25,7 @@ HOTKEY_LABELS={'toggle':'Toggle tiling','arrange':'Arrange again','studio':'Open
     'quick_switcher':'Change layout','float':'Float focused window','swap':'Swap mode',
     'undo':'Undo','redo':'Redo','focus_left':'Focus window to the left',
     'focus_right':'Focus window to the right','focus_up':'Focus window above','focus_down':'Focus window below',
-    'space1':'Monitor space 1','space2':'Monitor space 2','space3':'Monitor space 3','stop':'Stop and restore'}
+    'space1':'Monitor space 1','space2':'Monitor space 2','space3':'Monitor space 3'}
 
 
 class RowTitle(QLabel):
@@ -135,7 +135,7 @@ class Preferences(QDialog):
             edit.recordingChanged.connect(lambda recording:self.bridge.submit('suspend_hotkeys',recording))
         self.conflicts=QLabel();self.conflicts.setWordWrap(True);self.conflicts.setProperty('error',True)
         shortcuts.addRow(self.conflicts)
-        self._group(main,'Three spaces, per display','SmartGrid parks inactive-space windows by minimizing them. Stopping restores your windows. Windows virtual desktops remain separate. Configure other tilers to avoid competing shortcuts and placements.')
+        self._group(main,'Three spaces, per display','SmartGrid parks inactive-space windows by minimizing them. Turning tiling off or quitting leaves them minimized in the taskbar. Windows virtual desktops remain separate. Configure other tilers to avoid competing shortcuts and placements.')
         apps_page=self._page('Applications')
         overlays=self._group(apps_page,'Common overlays','A list built into SmartGrid of windows that usually float.')
         self._check(overlays,'builtin_exclusions','Keep common overlays out of the grid',

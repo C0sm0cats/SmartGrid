@@ -521,14 +521,47 @@ class WindowsBackend:
 
     def force_resizable(self, hwnd):
         """Give a fixed-size window a resizable frame (WS_THICKFRAME) so it can be
-        sized into its tile. The original styles are part of the restoration
-        snapshot and come back when tiling stops."""
+        sized into its tile. A window that got the frame here is recorded:
+        unforce() takes it back when tiling is turned off. Floating the window
+        restores its styles from before tiling."""
         style = self.api.GetWindowLong(hwnd, -16)
         if style & 0x00040000 and not style & 0x01000000:  # already WS_THICKFRAME, not WS_MAXIMIZE
             return False
         self.api.SetWindowLong(hwnd, -16, (style | 0x00040000) & ~0x01000000)
         # SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_FRAMECHANGED
         self.api.SetWindowPos(hwnd, None, 0, 0, 0, 0, 0x0002 | 0x0001 | 0x0004 | 0x0010 | 0x0020)
+        if not style & 0x00040000:
+            self._forced_frames().add(hwnd)
+        return True
+
+    def _forced_frames(self):
+        """The windows force_resizable gave a resizable frame."""
+        forced = getattr(self, '_forced', None)
+        if forced is None:
+            forced = self._forced = set()
+        return forced
+
+    def unforce(self, hwnd, snapshot):
+        """Take back the resizable frame force_resizable gave a window: only
+        WS_THICKFRAME, only for a window recorded as forced, and never when it
+        had the frame before tiling. Its other styles, its position and its
+        size are left as they are. A window that does not answer keeps the
+        frame, and its record for the next time."""
+        forced = self._forced_frames()
+        if hwnd not in forced:
+            return False
+        if not self.alive(hwnd):
+            forced.discard(hwnd)
+            return False
+        if self._hung(hwnd):
+            return False
+        forced.discard(hwnd)
+        style = self.api.GetWindowLong(hwnd, -16)
+        if not snapshot or snapshot.get('style', 0x00040000) & 0x00040000 or not style & 0x00040000:
+            return False
+        self.api.SetWindowLong(hwnd, -16, style & ~0x00040000)
+        # SWP_ASYNCWINDOWPOS|SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_FRAMECHANGED
+        self.api.SetWindowPos(hwnd, None, 0, 0, 0, 0, 0x4000 | 0x0002 | 0x0001 | 0x0004 | 0x0010 | 0x0020)
         return True
 
     @physical

@@ -76,8 +76,11 @@ class ControllerReviewTests(unittest.TestCase):
         controller.start()
         backend.windows[3]=replace(backend.windows[3],eligible=False,exclusion_reason='Not visible');controller.refresh()
         self.assertNotIn(3,[a.window_id for a in controller.profile('d1',0).assignments if a])
+        before=deepcopy(backend.windows);backend.operations.clear()
         controller.stop()
-        self.assertEqual(backend.windows[3].state,'hidden')
+        # Tiling off touches no window: the hidden one is not shown again.
+        self.assertEqual(backend.windows,before)
+        self.assertFalse([o for o in backend.operations if o[0] in ('restore','show','place')])
 
     def test_always_floating_keeps_a_minimized_window_minimized(self):
         controller,backend=self.make([record(1),record(2),record(3,'deskflow')])
@@ -739,7 +742,7 @@ class ControllerReviewTests(unittest.TestCase):
         controller._handle_event({'type':'move_end','hwnd':1})
         self.assertEqual(backend.windows[2].state,'maximized')
 
-    def test_classic_layout_grows_and_shrinks_and_toggle_restores(self):
+    def test_classic_layout_grows_and_shrinks_and_toggle_leaves_in_place(self):
         controller,backend=self.make([record(1)])
         original=deepcopy(backend.windows[1])
         controller.profile('d1',0).preset='5x5'
@@ -754,18 +757,23 @@ class ControllerReviewTests(unittest.TestCase):
             del backend.windows[hwnd]
         controller.refresh()
         self.assertEqual(len(controller.resolved_rects('d1',0)),1)
+        tiled=backend.windows[1].rect
         controller.handle_action('toggle')
         self.assertFalse(controller.running)
-        self.assertEqual(backend.windows[1].rect,original.rect)
+        self.assertEqual(backend.windows[1].rect,tiled);self.assertNotEqual(tiled,original.rect)
+        self.assertEqual(controller.status,'Tiling off — windows left in place.')
 
-    def test_empty_desktop_activation_and_stop_hotkey_do_not_quit_application(self):
+    def test_empty_desktop_activation_and_tiling_off_do_not_quit_application(self):
         from smartgrid.core.controller import DEFAULT_HOTKEYS
         controller,backend=self.make()
         controller.start()
         self.assertEqual(controller.last_result.placed,[])
-        self.assertEqual(DEFAULT_HOTKEYS['stop'],'Ctrl+Alt+Q')
+        self.assertNotIn('stop',DEFAULT_HOTKEYS);self.assertNotIn('Ctrl+Alt+Q',DEFAULT_HOTKEYS.values())
         self.assertEqual(DEFAULT_HOTKEYS['redo'],'Ctrl+Alt+Y')
+        # The retired action does nothing; the Tiling switch turns it off.
         controller.handle_action('stop')
+        self.assertTrue(controller.running)
+        controller.handle_action('toggle')
         self.assertFalse(controller.running)
         self.assertFalse(controller._closed)
 
@@ -1566,16 +1574,20 @@ class ControllerReviewTests(unittest.TestCase):
             controller.set_draft_geometry('d1',0,[Tile('only',0,0,1,1)])
         self.assertEqual(controller.draft('d1',0),previous)
 
-    def test_stop_restores_parked_and_originally_minimized_windows(self):
-        originals = [record(1),record(2,state='minimized')]
-        controller,backend = self.make(originals)
+    def test_stop_leaves_parked_windows_minimized_and_tiles_in_place(self):
+        controller,backend = self.make([record(1),record(2,state='minimized'),record(3)])
         controller.start()
+        controller.profiles[('d1',1)] = SpaceProfile('d1',1,assignments=[Assignment('app',3)])
         controller.switch_space('d1',1)
-        self.assertEqual(backend.windows[1].state,'minimized')
+        self.assertEqual((backend.windows[1].state,backend.windows[2].state),('minimized','minimized'))
         controller.pause()
+        before = deepcopy(backend.windows);parked = set(controller._parked);originals = dict(controller._originals)
+        backend.operations.clear()
         controller.stop()
-        for original in originals:
-            self.assertEqual(backend.windows[original.ref.hwnd],original)
+        self.assertEqual(backend.windows,before)
+        self.assertEqual(backend.operations,[])
+        self.assertEqual((controller._parked,controller._originals),(parked,originals))
+        self.assertIn(1,parked)
 
     def test_malformed_archive_is_atomic_without_desktop_actions(self):
         controller,backend = self.make([record(1)])
@@ -1617,16 +1629,17 @@ class ControllerReviewTests(unittest.TestCase):
         self.assertNotIn(1,refs)
         self.assertIn(2,refs)
 
-    def test_stop_retry_restores_windows_after_transient_failure(self):
+    def test_stop_asks_nothing_of_a_window_that_refuses_placement(self):
         original = record(1)
         controller,backend = self.make([original])
         controller.start()
-        backend.failures.add(1)
-        self.assertFalse(controller.stop())
-        self.assertNotEqual(backend.windows[1].rect,original.rect)
-        backend.failures.clear()
-        self.assertTrue(controller.stop())
-        self.assertEqual(backend.windows[1].rect,original.rect)
+        tiled = backend.windows[1].rect
+        backend.failures.add(1);backend.operations.clear()
+        controller.stop();controller.stop()
+        self.assertEqual(backend.operations,[])
+        self.assertEqual(backend.windows[1].rect,tiled);self.assertNotEqual(tiled,original.rect)
+        # Its state from before tiling is kept for floating it later.
+        self.assertEqual(controller._originals[1][1]['rect'],[original.rect.x,original.rect.y,original.rect.width,original.rect.height])
 
     def test_import_strips_runtime_handles_from_foreign_archive(self):
         controller,backend = self.make([record(1)])
@@ -1733,9 +1746,10 @@ class ControllerReviewTests(unittest.TestCase):
         self.assertCountEqual(controller.last_result.placed,[1,2])
         self.assertEqual(backend.windows[1].state,'normal')
         self.assertEqual(len(controller.profile('d1',0).assignments),2)
+        tiled=backend.windows[1].rect
         controller.stop()
-        self.assertEqual(backend.windows[1].state,'maximized')
-        self.assertEqual(backend.windows[1].rect,original[1].rect)
+        self.assertEqual(backend.windows[1].state,'normal')
+        self.assertEqual(backend.windows[1].rect,tiled);self.assertNotEqual(tiled,original[1].rect)
 
     def test_explicit_arrange_restores_maximized_app_but_automatic_reflow_preserves_it(self):
         from dataclasses import replace
@@ -1767,7 +1781,7 @@ class ControllerReviewTests(unittest.TestCase):
         controller.apply_drafts()
         self.assertFalse(controller.running)
         self.assertFalse(backend.operations)
-        self.assertIn('Arrange windows',controller.status)
+        self.assertIn('Turn Tiling on',controller.status)
 
 
 class RestartBindingTests(unittest.TestCase):
@@ -1848,7 +1862,7 @@ class RestartIdentityTests(unittest.TestCase):
                 backend,controller=self.make(directory,(True,True));controller.quit()
                 backend.windows[2]=replace(backend.windows[2],**change)
                 restarted=Controller(backend,Repository(directory))
-                self.assertFalse(restarted._restored_hidden)
+                self.assertFalse(restarted._parked)
                 # The ordinary rule: window 1 keeps its own tile.
                 self.assertEqual(self.tiles(restarted)[1],(1,True))
                 self.assertIn(self.tiles(restarted)[0],[(None,True),(2,True)])
@@ -1861,21 +1875,25 @@ class RestartIdentityTests(unittest.TestCase):
             self.assertEqual(self.tiles(self.restart(backend,directory)),[(None,True),(1,True)])
             self.assertEqual(backend.windows[2].display_id,'d2')
 
-    def test_windows_of_a_hidden_space_are_put_aside_again(self):
+    def test_windows_of_a_hidden_space_stay_aside_through_a_restart(self):
         with tempfile.TemporaryDirectory() as directory:
             backend,controller=self.make(directory)
             controller.switch_space('d1',1)
             controller.profile('d1',1).assignments=[Assignment('chrome',1,True)]
             controller.arrange('d1')
+            before=deepcopy(backend.windows);backend.operations.clear()
             controller.quit()
-            # Quitting gave every window back.
-            self.assertEqual({w.state for w in backend.windows.values()},{'normal'})
+            # Quitting left every window as it was: no restoration.
+            self.assertEqual(backend.windows,before);self.assertEqual(backend.operations,[])
+            self.assertEqual((backend.windows[1].state,backend.windows[2].state),('normal','minimized'))
             restarted=self.restart(backend,directory,start=False)
             self.assertEqual((self.tiles(restarted),self.tiles(restarted,1)),([(2,False),(1,False)],[(1,True)]))
-            self.assertEqual(backend.windows[2].state,'normal')
+            # Minimized for its hidden space: parked again; the one shown in
+            # the displayed space is not.
+            self.assertEqual(restarted._parked,{2})
             restarted.start()
             self.assertEqual((backend.windows[1].state,backend.windows[2].state),('normal','minimized'))
-            self.assertIn(2,restarted._parked)
+            self.assertEqual(restarted._parked,{2})
             restarted.switch_space('d1',0)
             self.assertEqual({w.state for w in backend.windows.values()},{'normal'})
             self.assertEqual(self.tiles(restarted),[(2,False),(1,False)])
@@ -1994,6 +2012,203 @@ class HotkeyMigrationTests(unittest.TestCase):
             self.assertEqual(controller.settings.hotkeys['space1'],'Ctrl+Alt+Shift+1')
             self.assertEqual(controller.settings.hotkeys['space2'],'Ctrl+Alt+Shift+2')
             self.assertEqual(controller.settings.hotkeys['space3'],'Alt+3')
+
+    def test_a_saved_stop_shortcut_is_dropped(self):
+        from smartgrid.core.controller import DEFAULT_HOTKEYS
+        from smartgrid.core.models import Settings
+        with tempfile.TemporaryDirectory() as directory:
+            Repository(directory).save_settings(Settings(hotkeys={'stop':'Ctrl+Alt+Q','swap':'Ctrl+Alt+X'}))
+            controller=Controller(FakeBackend([Display('d1','D',Rect(0,0,1920,1080),primary=True)],[],[]),Repository(directory))
+            self.assertEqual(controller.settings.hotkeys,{'swap':'Ctrl+Alt+X'})
+            self.assertNotIn('stop',DEFAULT_HOTKEYS | controller.settings.hotkeys)
+            self.assertNotIn('stop',Repository(directory).load_settings().hotkeys)
+
+
+class TilingOffTests(unittest.TestCase):
+    """Turning tiling off, or quitting, leaves every window where it is."""
+    def setUp(self):
+        self.temporary=tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+
+    def make(self, count=4):
+        backend=FakeBackend([Display('d1','D',Rect(0,0,1920,1080),primary=True)],
+                            [record(h,f'app{h}') for h in range(1,count+1)],[])
+        controller=Controller(backend,Repository(self.temporary.name))
+        controller.start()
+        return controller,backend
+
+    def spaces(self):
+        """Windows 1 and 2 shown in space 2; 3 parked with space 1; 4 floating."""
+        controller,backend=self.make()
+        backend.foreground_hwnd=4;controller.toggle_float(4)
+        controller.profiles[('d1',1)]=SpaceProfile('d1',1,assignments=[Assignment('app1',1),Assignment('app2',2)])
+        controller.switch_space('d1',1)
+        self.assertEqual((controller._parked,controller._floating),({3},{4}))
+        return controller,backend
+
+    def test_toggle_off_leaves_geometry_and_keeps_what_is_known(self):
+        controller,backend=self.spaces()
+        controller._hidden_by_template.add(77);controller._manual_minimized.add(78)
+        before=deepcopy(backend.windows);originals=dict(controller._originals)
+        self.assertEqual(set(originals),{1,2,3,4})
+        backend.operations.clear()
+        controller.handle_action('toggle')
+        self.assertFalse(controller.running)
+        self.assertEqual(backend.windows,before);self.assertEqual(backend.operations,[])
+        self.assertEqual(backend.windows[3].state,'minimized')
+        self.assertEqual((controller._parked,controller._floating),({3},{4}))
+        self.assertEqual((controller._hidden_by_template,controller._manual_minimized),({77},{78}))
+        self.assertEqual(controller._originals,originals)
+        self.assertEqual(controller.status,'Tiling off — windows left in place.')
+
+    def test_toggle_on_tiles_again_without_capturing_the_tiles_as_originals(self):
+        controller,backend=self.spaces()
+        originals=deepcopy(controller._originals);tiles={h:backend.windows[h].rect for h in (1,2)}
+        controller.handle_action('toggle')
+        backend.windows[1]=replace(backend.windows[1],rect=Rect(300,300,500,400))
+        snapshots=[];snapshot=backend.snapshot
+        backend.snapshot=lambda hwnd:snapshots.append(hwnd) or snapshot(hwnd)
+        controller.handle_action('toggle')
+        self.assertTrue(controller.running)
+        self.assertEqual({h:backend.windows[h].rect for h in (1,2)},tiles)
+        self.assertEqual(controller._originals,originals)
+        self.assertEqual(originals[1][1]['rect'],[31,41,640,480])
+        # The parked window stays aside, the floating one stays out of the grid.
+        self.assertEqual((backend.windows[3].state,controller._parked,controller._floating),('minimized',{3},{4}))
+        self.assertNotIn(4,[a.window_id for a in controller.profile('d1',1).assignments if a])
+
+    def test_parked_windows_come_back_with_their_space_after_off_and_on(self):
+        controller,backend=self.spaces()
+        controller.handle_action('toggle');controller.handle_action('toggle')
+        controller.switch_space('d1',0)
+        self.assertEqual(backend.windows[3].state,'normal');self.assertNotIn(3,controller._parked)
+        self.assertIn(3,controller.last_result.placed if controller.last_result else [])
+        self.assertIn(3,[a.window_id for a in controller.profile('d1',0).assignments if a])
+
+    def test_stop_takes_back_only_the_frame_it_forced(self):
+        controller,backend=self.make(3)
+        # 1 was fixed-size and forced; 2 was resizable before tiling; 3 was
+        # fixed-size and made itself resizable: not forced.
+        controller._originals[1]=(controller._originals[1][0],dict(controller._originals[1][1],style=0x00C00000))
+        controller._originals[2]=(controller._originals[2][0],dict(controller._originals[2][1],style=0x00C40000))
+        controller._originals[3]=(controller._originals[3][0],dict(controller._originals[3][1],style=0x00C00000))
+        backend.styles.update({1:0x10C00000,2:0x10C40000,3:0x10C40000})
+        self.assertTrue(backend.force_resizable(1));self.assertFalse(backend.force_resizable(2))
+        self.assertEqual(backend.forced,{1})
+        before=deepcopy(backend.windows)
+        controller.stop()
+        self.assertEqual(backend.styles,{1:0x10C00000,2:0x10C40000,3:0x10C40000})
+        self.assertEqual([o for o in backend.operations if o[0]=='unforce'],[('unforce',1)])
+        self.assertEqual(backend.forced,set())
+        self.assertEqual(backend.windows,before)
+        self.assertEqual(set(controller._originals),{1,2,3})
+        controller.start();controller.stop()
+        self.assertEqual([o for o in backend.operations if o[0]=='unforce'],[('unforce',1)])
+
+    def test_stop_flushes_a_pending_always_on_top_check(self):
+        controller,backend=self.make(2)
+        backend.topmost.add(2);controller._topmost_check=(2,time.monotonic()+60,10)
+        controller.stop()
+        self.assertEqual(backend.topmost,set());self.assertIsNone(controller._topmost_check)
+        # A window always on top by itself is not touched.
+        backend.topmost.add(1);controller.start();controller.stop()
+        self.assertEqual(backend.topmost,{1})
+
+    def test_quit_restores_nothing(self):
+        controller,backend=self.spaces()
+        backend.topmost.add(1);controller._topmost_check=(1,time.monotonic()+60,10)
+        before=deepcopy(backend.windows);backend.operations.clear()
+        restored=[];restore=backend.restore
+        backend.restore=lambda *args:restored.append(args) or restore(*args)
+        controller.quit()
+        self.assertEqual(restored,[]);self.assertEqual(backend.windows,before)
+        self.assertEqual(backend.operations,[('drop_topmost',1)])
+        self.assertEqual(backend.windows[3].state,'minimized')
+        self.assertTrue(backend.stopped);self.assertFalse(controller.running)
+        self.assertEqual(controller.status,'Tiling off — windows left in place.')
+
+    def test_a_restart_parks_again_the_minimized_window_of_a_hidden_space(self):
+        controller,backend=self.spaces()
+        controller.quit()
+        restarted=Controller(backend,Repository(self.temporary.name))
+        self.assertEqual(restarted.active_spaces['d1'],1)
+        self.assertEqual(restarted._parked,{3})
+        restarted.start()
+        self.assertEqual(backend.windows[3].state,'minimized')
+        restarted.switch_space('d1',0)
+        self.assertEqual(backend.windows[3].state,'normal');self.assertNotIn(3,restarted._parked)
+        restarted.quit()
+
+    def test_the_fake_unforces_like_windows(self):
+        backend=FakeBackend([Display('d1','D',Rect(0,0,1920,1080),primary=True)],[record(1)],[])
+        backend.styles[1]=0x10C40000
+        # Not forced by SmartGrid: left alone.
+        self.assertFalse(backend.unforce(1,{'style':0x00C00000}))
+        self.assertEqual(backend.styles[1],0x10C40000)
+        backend.styles[1]=0x10C00000
+        self.assertTrue(backend.force_resizable(1));self.assertEqual(backend.styles[1],0x10C40000)
+        self.assertTrue(backend.unforce(1,{'style':0x00C00000}))
+        self.assertEqual((backend.styles[1],backend.forced),(0x10C00000,set()))
+        self.assertFalse(backend.unforce(1,{'style':0x00C00000}))
+
+    def test_a_window_shown_again_while_smartgrid_was_closed_joins_the_displayed_space(self):
+        for pinned in (False,True):
+            with self.subTest(pinned=pinned),tempfile.TemporaryDirectory() as directory:
+                self.temporary=type('T',(),{'name':directory})()
+                controller,backend=self.spaces()
+                if pinned:
+                    next(a for a in controller.profile('d1',0).assignments if a and a.window_id==3).pinned=True
+                    controller._save()
+                controller.quit()
+                # Restored from the taskbar before SmartGrid starts again.
+                backend.show(3)
+                restarted=Controller(backend,Repository(directory))
+                self.assertFalse(restarted._parked)
+                hidden=restarted.profile('d1',0).assignments
+                self.assertNotIn(3,[a.window_id for a in hidden if a])
+                self.assertEqual([a.app_id for a in hidden if a and a.pinned],['app3'] if pinned else [])
+                restarted.start()
+                self.assertIn(3,[a.window_id for a in restarted.profile('d1',1).assignments if a])
+                self.assertIn(3,restarted._tile_rects)
+                self.assertEqual(backend.windows[3].rect,restarted._tile_rects[3][1])
+                restarted.quit()
+
+    def small_tiles(self):
+        """Five windows in tiles with a side of 180 px or less."""
+        backend=FakeBackend([Display('d1','D',Rect(0,0,360,1080),primary=True)],
+                            [record(h,f'app{h}') for h in range(1,6)],[])
+        controller=Controller(backend,Repository(self.temporary.name))
+        controller.start()
+        tiles={h:backend.windows[h].rect for h in range(1,6)}
+        self.assertLessEqual(max(min(r.width,r.height) for r in tiles.values()),180)
+        return controller,backend,tiles
+
+    def test_windows_in_small_tiles_stay_in_the_grid_after_off_and_on(self):
+        controller,backend,tiles=self.small_tiles()
+        controller.stop();controller.refresh()
+        self.assertTrue(all(controller._eligible(w) for w in controller.windows))
+        controller.start()
+        self.assertEqual({h:backend.windows[h].rect for h in range(1,6)},tiles)
+        self.assertEqual(sorted(a.window_id for a in controller.profile('d1',0).assignments if a),[1,2,3,4,5])
+        # A small window that was never in a tile is still left out.
+        backend.add_window('tip',hwnd=9,rect=Rect(10,10,160,120));controller.refresh()
+        self.assertFalse(controller._eligible(controller._window(9)))
+
+    def test_windows_in_small_tiles_stay_in_the_grid_after_a_restart(self):
+        controller,backend,tiles=self.small_tiles()
+        controller.quit()
+        restarted=Controller(backend,Repository(self.temporary.name))
+        self.assertEqual(sorted(a.window_id for a in restarted.profile('d1',0).assignments if a),[1,2,3,4,5])
+        restarted.start()
+        self.assertEqual({h:backend.windows[h].rect for h in range(1,6)},tiles)
+        restarted.quit()
+
+    def test_quit_finishes_even_when_turning_tiling_off_fails(self):
+        controller,backend=self.make(2)
+        def fail(): raise RuntimeError('stop failed')
+        controller.stop=fail
+        with self.assertRaises(RuntimeError): controller.quit()
+        self.assertTrue(backend.stopped);self.assertTrue(controller._closed)
 
 
 class ForceResizeSettingTests(unittest.TestCase):
@@ -2393,6 +2608,27 @@ class CrossDisplayDropTests(unittest.TestCase):
             controller.undo()
             self.assertEqual(self.tiles(controller),[('app',None,True)])
             self.assertEqual([t[1] for t in self.tiles(controller,'d2')],[1])
+
+
+    def test_undo_puts_the_dropped_window_back_in_its_tile_on_its_display(self):
+        for refuse in (False,True):
+            with self.subTest(refuse=refuse),tempfile.TemporaryDirectory() as directory:
+                backend,controller=self.make(directory,[Assignment('note',2)],windows=[record(2,'note')])
+                before={h:(backend.windows[h].display_id,backend.windows[h].rect) for h in (1,2)}
+                self.assertEqual(before[1],('d2',controller.resolved_rects('d2',0)[0]))
+                self.drop(backend,controller,0)
+                self.assertEqual([t[1] for t in self.tiles(controller)],[2,1])
+                if refuse:
+                    # More than its position differs from its saved state.
+                    backend.styles[1]=0x00040000
+                    backend.restore=lambda hwnd,snapshot: False
+                controller.handle_action('undo')
+                controller._guard_slots()
+                self.assertEqual([t[1] for t in self.tiles(controller)],[2])
+                self.assertEqual([t[1] for t in self.tiles(controller,'d2')],[1])
+                self.assertEqual({h:(backend.windows[h].display_id,backend.windows[h].rect) for h in (1,2)},before)
+                self.assertEqual(controller._tile_rects[1],before[1])
+                self.assertEqual(controller.status,'Arrangement restored.')
 
 
 class SameDisplayDropTests(unittest.TestCase):
@@ -3148,6 +3384,173 @@ class SlotGuardTests(unittest.TestCase):
             controller.undo();controller._guard_fixed.clear();controller._guard_slots()
             self.assertEqual({h:backend.windows[h].rect for h in (1,2)},before)
 
+    def swap_then_undo(self, directory, kind='swap mode', refuse=False, prepare=None, between=None):
+        """Swap windows 1 and 2 (by a drop or in swap mode), then undo.
+        refuse: no saved state is accepted during the undo, as for a window
+        kept below its minimum size on Windows. prepare runs before the swap,
+        between after it. Returns the controller, the backend, the
+        assignments and rectangles before the swap, a reader of the current
+        ones, and the windows restored or placed by the undo, in order."""
+        from dataclasses import replace
+        controller,backend,tile,grow=self.make(directory)
+        if prepare:
+            prepare(controller,backend)
+        state=lambda: ([a.window_id for a in controller.profile('d1',0).assignments],
+                       {h:backend.windows[h].rect for h in (1,2,3)})
+        before=state()
+        tiles=controller.resolved_rects('d1',0)
+        if kind=='drop':
+            backend.cursor=(tile.x+tile.width//2,tile.y+20)
+            controller._handle_event({'type':'move_start','hwnd':1})
+            backend.cursor=(tiles[1].x+tiles[1].width//2,tiles[1].y+tiles[1].height//2)
+            backend.windows[1]=replace(backend.windows[1],rect=Rect(tiles[1].x+5,tiles[1].y+5,tile.width,tile.height))
+            controller._handle_event({'type':'move_end','hwnd':1})
+        else:
+            backend.foreground_hwnd=1
+            controller.begin_swap();controller.swap_direction('right');controller.finish_swap(True)
+        self.assertEqual(state()[0],[2,1,3])
+        self.assertEqual((backend.windows[2].rect,backend.windows[1].rect),(tiles[0],tiles[1]))
+        if between:
+            between(controller,backend)
+        restore=backend.restore
+        if refuse:
+            backend.restore=lambda hwnd,snapshot: False
+        done=len(backend.operations)
+        try:
+            controller.handle_action('undo')
+        finally:
+            backend.restore=restore
+        moves=[(o[0],o[1]) for o in backend.operations[done:] if o[0] in ('restore','place')]
+        return controller,backend,before,state,moves
+
+    @staticmethod
+    def restyle(controller, backend):
+        # More than its position differs from the saved state of each window.
+        for hwnd in (1,2):
+            backend.styles[hwnd]=0x00040000
+
+    def test_undo_of_a_swap_puts_the_windows_back_in_their_tiles(self):
+        for kind in ('drop','swap mode'):
+            with self.subTest(kind=kind),tempfile.TemporaryDirectory() as directory:
+                controller,backend,before,state,moves=self.swap_then_undo(directory,kind)
+                controller._guard_slots()
+                self.assertEqual(state(),before)
+                self.assertEqual(before[1],dict(zip((1,2,3),controller.resolved_rects('d1',0))))
+                self.assertEqual({h:controller._tile_rects[h][1] for h in (1,2,3)},before[1])
+                self.assertEqual(controller.status,'Arrangement restored.')
+
+    def test_undo_of_a_swap_places_windows_that_refuse_their_saved_state(self):
+        # The guard kept the tiles of the swap and returned the windows there.
+        import time as clock
+        def between(controller,backend):
+            self.restyle(controller,backend)
+            # The guard had given up on one and just clamped the other.
+            controller._guard_released.add(2)
+            controller._guard_fixed[1]=(clock.monotonic(),)
+        for kind in ('drop','swap mode'):
+            with self.subTest(kind=kind),tempfile.TemporaryDirectory() as directory:
+                controller,backend,before,state,moves=self.swap_then_undo(directory,kind,refuse=True,between=between)
+                self.assertEqual(sorted(moves),[('place',1),('place',2)])
+                self.assertFalse(controller._guard_released or controller._guard_fixed)
+                controller._guard_slots()
+                self.assertEqual(state(),before)
+                self.assertEqual({h:controller._tile_rects[h][1] for h in (1,2,3)},before[1])
+                self.assertEqual(controller.status,'Arrangement restored.')
+
+    def test_undo_moves_a_tiled_window_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            controller,backend,before,state,moves=self.swap_then_undo(directory)
+            self.assertEqual(sorted(h for _,h in moves),[1,2])
+
+    def test_undo_leaves_a_window_a_few_pixels_off_its_tile(self):
+        from dataclasses import replace
+        # A forced fit that ended short, before the swap as after it.
+        def short(controller,backend):
+            tile=controller._tile_rects[3][1]
+            backend.windows[3]=replace(backend.windows[3],rect=replace(tile,width=tile.width-5))
+            controller.refresh(auto=False)
+        with tempfile.TemporaryDirectory() as directory:
+            controller,backend,before,state,moves=self.swap_then_undo(directory,prepare=short,between=short)
+            self.assertEqual(sorted(h for _,h in moves),[1,2])
+            self.assertEqual(state(),before)
+            self.assertEqual(controller._tile_rects[3][1],controller.resolved_rects('d1',0)[2])
+
+    def test_undo_falls_back_to_the_saved_state_when_the_tile_is_refused(self):
+        def between(controller,backend):
+            # Not forced, and now too large for its tile.
+            controller.settings.force_resize=False
+            backend.minimums[2]=(4000,4000)
+        with tempfile.TemporaryDirectory() as directory:
+            controller,backend,before,state,moves=self.swap_then_undo(directory,'drop',between=between)
+            self.assertIn(('restore',2),moves)
+            self.assertNotIn(('place',2),moves)
+            self.assertEqual(state(),before)
+            self.assertEqual(controller.status,'Arrangement restored.')
+
+    def test_undo_of_a_window_out_of_its_tile(self):
+        from dataclasses import replace
+        def prepare(controller,backend):
+            # Window 2 overflows its tile, and the guard let it be.
+            tile=controller._tile_rects[2][1]
+            backend.windows[2]=replace(backend.windows[2],rect=replace(tile,width=tile.width+40))
+            controller._guard_released.add(2)
+            controller.refresh(auto=False)
+        for refuse in (False,True):
+            with self.subTest(refuse=refuse),tempfile.TemporaryDirectory() as directory:
+                controller,backend,before,state,moves=self.swap_then_undo(directory,refuse=refuse,prepare=prepare,
+                                                                         between=self.restyle if refuse else None)
+                tiles=controller.resolved_rects('d1',0)
+                controller._guard_slots()
+                self.assertEqual(state()[0],before[0])
+                self.assertEqual(backend.windows[1].rect,tiles[0])
+                # Back where it was; into its tile when that is refused,
+                # never left in the tile of the swap.
+                self.assertEqual(backend.windows[2].rect,tiles[1] if refuse else before[1][2])
+                self.assertEqual(controller._tile_rects[2][1],backend.windows[2].rect)
+
+    def test_undo_places_a_minimized_window_that_refuses_its_saved_state(self):
+        from dataclasses import replace
+        def between(controller,backend):
+            self.restyle(controller,backend)
+            backend.windows[2]=replace(backend.windows[2],state='minimized')
+        with tempfile.TemporaryDirectory() as directory:
+            controller,backend,before,state,moves=self.swap_then_undo(directory,refuse=True,between=between)
+            self.assertEqual((state(),backend.windows[2].state),(before,'normal'))
+            self.assertEqual(controller.status,'Arrangement restored.')
+
+    def test_undo_places_nothing_while_tiling_is_off_or_paused(self):
+        from dataclasses import replace
+        with tempfile.TemporaryDirectory() as directory:
+            controller,backend,before,state,moves=self.swap_then_undo(directory)
+            # The state from before tiling was turned on.
+            done=len(backend.operations)
+            controller.handle_action('undo')
+            self.assertFalse(controller.running)
+            self.assertEqual({h:backend.windows[h].rect for h in (1,2,3)},{h:record(h).rect for h in (1,2,3)})
+            self.assertFalse([o for o in backend.operations[done:] if o[0]=='place'])
+        with tempfile.TemporaryDirectory() as directory:
+            controller,backend,tile,grow=self.make(directory)
+            controller.pause()
+            controller.history.push(controller._snapshot())
+            backend.windows[1]=replace(backend.windows[1],rect=Rect(300,300,500,400))
+            backend.restore=lambda hwnd,snapshot: False
+            done=len(backend.operations)
+            controller.undo()
+            self.assertTrue(controller.paused)
+            self.assertFalse([o for o in backend.operations[done:] if o[0]=='place'])
+            self.assertEqual(backend.windows[1].rect,Rect(300,300,500,400))
+            self.assertEqual(controller.status,'Partially restored: some windows refused placement.')
+
+    def test_redo_of_a_swap_places_the_windows_again(self):
+        with tempfile.TemporaryDirectory() as directory:
+            controller,backend,before,state,moves=self.swap_then_undo(directory,refuse=True,between=self.restyle)
+            tiles=controller.resolved_rects('d1',0)
+            backend.restore=lambda hwnd,snapshot: False
+            controller.handle_action('redo')
+            controller._guard_slots()
+            self.assertEqual(state()[0],[2,1,3])
+            self.assertEqual((backend.windows[2].rect,backend.windows[1].rect),(tiles[0],tiles[1]))
+
     def test_a_window_that_never_stays_in_its_tile_is_released(self):
         import time as clock
         with tempfile.TemporaryDirectory() as directory:
@@ -3485,12 +3888,22 @@ class ScreenWakeTests(unittest.TestCase):
             backend.windows[4]=replace(record(4,self.TEAMS),rect=Rect(2100,1000,366,268));controller.refresh()
             self.assertTrue(controller.always_floating(controller._window(4)))
 
-    def test_a_floated_teams_window_shrunk_small_is_a_notification_again(self):
+    def test_a_teams_window_out_of_its_tile_shrunk_small_is_a_notification_again(self):
+        with tempfile.TemporaryDirectory() as directory:
+            backend,controller=self.make(directory)
+            controller.profile('d1',0).assignments[0]=Assignment(self.TEAMS,None,True)
+            backend.windows[1]=replace(backend.windows[1],rect=Rect(0,0,366,268));controller.refresh()
+            self.assertTrue(controller.always_floating(controller._window(1)))
+
+    def test_a_tiled_teams_window_shrunk_small_stays_in_the_grid_with_tiling_off(self):
         with tempfile.TemporaryDirectory() as directory:
             backend,controller=self.make(directory)
             controller.stop()
             backend.windows[1]=replace(backend.windows[1],rect=Rect(0,0,366,268));controller.refresh()
-            self.assertTrue(controller.always_floating(controller._window(1)))
+            self.assertFalse(controller.always_floating(controller._window(1)))
+            controller.start()
+            self.assertEqual(controller.profile('d1',0).assignments[0].window_id,1)
+            self.assertIn(1,controller._tile_rects)
 
     def test_a_held_arrangement_survives_a_rescan_without_arrangement(self):
         with tempfile.TemporaryDirectory() as directory:
