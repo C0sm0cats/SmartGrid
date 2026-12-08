@@ -197,6 +197,7 @@ class Controller:
         # just grabbed, even before the runtime has handled the gesture.
         self._native_gestures = {}
         self._last_guard = 0.0
+        self._last_realign = 0.0
         # A move seen during a window's cooldown is checked again at its end.
         self._guard_recheck = None
         self._last_display_change = 0.0
@@ -797,6 +798,7 @@ class Controller:
                     self._guard_slots()
                 except Exception:
                     log.exception("Slot guard failed")
+            self._realign_surfaces()
             self._end_stale_gestures()
             if (self._reflow_due and time.monotonic() - self._screens_changed >= DISPLAY_SETTLE and self.running
                     and not self.paused and not self._interacting and self._swap_snapshot is None):
@@ -845,6 +847,26 @@ class Controller:
                 log.exception("Runtime command failed")
                 self.last_error = str(error)
                 self._notify()
+
+    def _realign_surfaces(self):
+        """Every 0.2 s, have the backend put the rendering surface of each
+        tiled window back in its frame (Chromium leaves it offset after a
+        display change). Apart from the slot guard, which often has nothing
+        to do: this holds whatever the guard decides."""
+        now = time.monotonic()
+        if (not self.running or self.paused or self._interacting or self._native_gestures
+                or now - self._last_realign < .2):
+            return
+        self._last_realign = now
+        realign = getattr(self.backend, "realign_surfaces", None)
+        if realign is None:
+            return
+        # Tiles change on other threads: a copy is read.
+        for hwnd in list(self._tile_rects):
+            try:
+                realign(hwnd)
+            except Exception:
+                log.exception("Surfaces of %s could not be realigned", hwnd)
 
     def _guard_slots(self, only=None):
         """Clamp tiled windows that grew or moved out of their tile on their

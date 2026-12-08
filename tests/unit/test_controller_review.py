@@ -3526,3 +3526,59 @@ class ScreenWakeTests(unittest.TestCase):
             backend,controller=self.make(directory)
             backend.displays=[Display('d1@desktop:second','D',Rect(0,0,2560,1400),primary=True)];controller.refresh()
             self.assertFalse(controller._reflow_due)
+
+class SurfaceRealignTests(unittest.TestCase):
+    def make(self, directory):
+        display=Display('d1','D',Rect(0,0,1920,1080),primary=True)
+        backend=FakeBackend([display],[record(1),record(2),record(3)],[])
+        controller=Controller(backend,Repository(directory));controller.start()
+        backend.realigned.clear();controller._last_realign=0.0
+        return controller,backend
+
+    def test_the_beat_realigns_the_surfaces_of_tiled_windows_only(self):
+        with tempfile.TemporaryDirectory() as directory:
+            controller,backend=self.make(directory)
+            controller._tile_rects.pop(3)
+            controller._realign_surfaces()
+            self.assertEqual(sorted(backend.realigned),[1,2])
+            # At most every 0.2 s.
+            controller._realign_surfaces()
+            self.assertEqual(len(backend.realigned),2)
+            controller._last_realign=0.0;controller._realign_surfaces()
+            self.assertEqual(len(backend.realigned),4)
+
+    def test_nothing_is_realigned_when_tiling_is_stopped(self):
+        with tempfile.TemporaryDirectory() as directory:
+            controller,backend=self.make(directory)
+            controller.stop();backend.realigned.clear();controller._last_realign=0.0
+            controller._realign_surfaces()
+            self.assertEqual(backend.realigned,[])
+            # Even with tiles left behind.
+            controller._tile_rects[1]=('d1',Rect(0,0,10,10))
+            controller._realign_surfaces()
+            self.assertEqual(backend.realigned,[])
+
+    def test_a_failing_or_missing_backend_method_does_not_stop_the_beat(self):
+        with tempfile.TemporaryDirectory() as directory:
+            controller,backend=self.make(directory)
+            seen=[]
+            def failing(hwnd):
+                seen.append(hwnd)
+                raise OSError('gone')
+            backend.realign_surfaces=failing
+            with self.assertLogs('smartgrid.core.controller',level='ERROR'):
+                controller._realign_surfaces()
+            self.assertEqual(sorted(seen),[1,2,3])
+            controller.backend=type('Bare',(),{})();controller._last_realign=0.0
+            controller._realign_surfaces()
+
+    def test_the_event_loop_runs_it_outside_the_slot_guard(self):
+        with tempfile.TemporaryDirectory() as directory:
+            controller,backend=self.make(directory)
+            controller.settings.force_resize=False
+            calls=[]
+            def once():
+                calls.append(1);controller._stop_event.set()
+            controller._realign_surfaces=once
+            controller._event_loop()
+            self.assertEqual(calls,[1])

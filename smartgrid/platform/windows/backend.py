@@ -26,6 +26,10 @@ class PlacementResult:
     reason: str = ''
 
 
+# The child window Chromium-based applications (Chrome, Edge, Teams, VS Code,
+# Electron) render through.
+CHROMIUM_SURFACE_CLASS = 'Intermediate D3D Window'
+
 def physical(method):
     @wraps(method)
     def wrapped(self, *args, **kwargs):
@@ -446,6 +450,7 @@ class WindowsBackend:
                 else:
                     restored = not self.api.IsIconic(hwnd) and self._close_rect(self.window_rect(hwnd), Rect(*snapshot['rect']))
                 if restored:
+                    self.realign_surfaces(hwnd)
                     return True
                 time.sleep(.015)
             return False
@@ -527,7 +532,56 @@ class WindowsBackend:
         return True
 
     @physical
+    def realign_surfaces(self, hwnd):
+        """Put the GPU surface of a Chromium window back at its parent's client
+        origin. Chromium creates this child at (0,0) and then only resizes it
+        (SWP_NOMOVE): once offset, after a display change, nothing moves it
+        back and the content is drawn shifted inside a correct frame. Cheap
+        and silent when aligned; never raises. Returns the children moved."""
+        moved = 0
+        try:
+            # A minimized window has no client area to line up with.
+            if self.api.IsIconic(hwnd) or self.api.GetWindowLong(hwnd, -20) & 0x00400000:  # WS_EX_LAYOUTRTL
+                return 0
+            seen = getattr(self, '_surface_offsets', None)
+            if seen is None:
+                seen = self._surface_offsets = {}
+            now = time.monotonic()
+            # Direct children only, as Chromium creates it: no walk through
+            # the hundreds of children some applications have.
+            child = self.api.FindWindowExW(hwnd, None, CHROMIUM_SURFACE_CLASS, None)
+            while child:
+                rect, origin = RECT(), POINT(0, 0)
+                if self.api.GetWindowRect(child, C.byref(rect)) and self.api.ClientToScreen(hwnd, C.byref(origin)):
+                    offset = (rect.left - origin.x, rect.top - origin.y)
+                    known = seen.get(child)
+                    if offset == (0, 0):
+                        seen.pop(child, None)
+                    elif known is None or known[0] != offset or now - known[1] >= 1.0:
+                        # The request is asynchronous: the same offset is asked
+                        # again at most once a second, and logged once.
+                        # SWP_ASYNCWINDOWPOS|SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE,
+                        # in the coordinates of the parent's client area.
+                        if self.api.SetWindowPos(child, None, 0, 0, 0, 0, 0x4000 | 0x0001 | 0x0004 | 0x0010):
+                            moved += 1
+                            if known is None or known[0] != offset:
+                                log.info('Chromium surface %s of %s realigned: it was offset by (%s, %s)', child, hwnd, *offset)
+                            if len(seen) > 256:
+                                seen.clear()
+                            seen[child] = (offset, now)
+                child = self.api.FindWindowExW(hwnd, child, CHROMIUM_SURFACE_CLASS, None)
+        except Exception:
+            log.debug('Surfaces of %s could not be realigned', hwnd, exc_info=True)
+        return moved
+
+    @physical
     def place_result(self, hwnd, rect, animate=False, timeout=2.0, retries=3, cancel=None, force=False, **kwargs):
+        result = self._place_result(hwnd, rect, animate, timeout, retries, cancel, force, **kwargs)
+        if result.success:
+            self.realign_surfaces(hwnd)
+        return result
+
+    def _place_result(self, hwnd, rect, animate=False, timeout=2.0, retries=3, cancel=None, force=False, **kwargs):
         deadline = time.monotonic() + max(0.05, min(float(timeout), 30.0))
         actual, attempts = self.window_rect(hwnd), 0
         if not self.alive(hwnd):
@@ -644,6 +698,7 @@ class WindowsBackend:
         self._place_once(hwnd, rect, force=True)
         if not self._close_rect(self.window_rect(hwnd), rect):
             self._force_fit(hwnd, rect)
+        self.realign_surfaces(hwnd)
 
     @physical
     def place_live(self, hwnd, rect):

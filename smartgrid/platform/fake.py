@@ -22,6 +22,8 @@ class FakeBackend:
         self.borders = {}
         self.styles = {}
         self.operations = []
+        # Windows whose rendering surfaces were checked, in order.
+        self.realigned = []
         self.launches = []
         self.auto_launch = True
         self.stopped = False
@@ -114,6 +116,10 @@ class FakeBackend:
 
     def clamp(self, hwnd, rect):
         self.place(hwnd, rect, force=True)
+
+    def realign_surfaces(self, hwnd):
+        self.realigned.append(hwnd)
+        return 0
 
     def place_live(self, hwnd, rect):
         window = self.windows.get(hwnd)

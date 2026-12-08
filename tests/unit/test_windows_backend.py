@@ -490,3 +490,97 @@ class ForceFitTests(TestCase):
                                       MoveWindow=lambda hwnd, x, y, w, h, repaint: set_pos(hwnd, None, x, y, w, h, 0))
         tile = Rect(100, 50, 400, 300)
         self.assertEqual(backend._force_fit(10, tile), tile)
+
+class SurfaceRealignTests(TestCase):
+    PARENT, ORIGIN = 10, (300, 200)
+
+    def backend(self, children, exstyle=0, iconic=False):
+        """children: {hwnd: (class name, screen left, screen top)}."""
+        backend = WindowsBackend.__new__(WindowsBackend)
+        moves = []
+        class API:
+            physical_coordinates = staticmethod(nullcontext)
+            @staticmethod
+            def FindWindowExW(parent, after, name, title):
+                order = [h for h in children if children[h][0] == name]
+                rest = order[order.index(after) + 1:] if after in order else ([] if after else order)
+                return rest[0] if rest else None
+            IsIconic = staticmethod(lambda hwnd: iconic)
+            GetAncestor = staticmethod(lambda hwnd, kind: self.PARENT if kind == 1 else 0)
+            GetWindowLong = staticmethod(lambda hwnd, index: exstyle if index == -20 else 0)
+            @staticmethod
+            def GetWindowRect(hwnd, rect):
+                rect._obj.left, rect._obj.top = children[hwnd][1:]
+                rect._obj.right, rect._obj.bottom = rect._obj.left + 800, rect._obj.top + 600
+                return True
+            @staticmethod
+            def ClientToScreen(hwnd, point):
+                point._obj.x, point._obj.y = point._obj.x + self.ORIGIN[0], point._obj.y + self.ORIGIN[1]
+                return True
+            @staticmethod
+            def SetWindowPos(*args):
+                moves.append(args)
+                return True
+        backend.api = API()
+        return backend, moves
+
+    def test_an_offset_chromium_surface_goes_back_to_its_parent_origin(self):
+        backend, moves = self.backend({21: ('Intermediate D3D Window', 300 + 384, 200 + 174)})
+        with self.assertLogs('smartgrid.platform.windows.backend', level='INFO') as logs:
+            self.assertEqual(backend.realign_surfaces(1), 1)
+        # SWP_ASYNCWINDOWPOS|SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE
+        self.assertEqual(moves, [(21, None, 0, 0, 0, 0, 0x4015)])
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn('(384, 174)', logs.output[0])
+        # Still offset on the next beat (asynchronous): asked again once a
+        # second at most, logged once.
+        with self.assertNoLogs('smartgrid.platform.windows.backend', level='INFO'):
+            backend.realign_surfaces(1)
+            self.assertEqual(len(moves), 1)
+            backend._surface_offsets[21] = (backend._surface_offsets[21][0], backend._surface_offsets[21][1] - 1)
+            backend.realign_surfaces(1)
+        self.assertEqual(len(moves), 2)
+
+    def test_a_minimized_window_is_left_alone(self):
+        backend, moves = self.backend({21: ('Intermediate D3D Window', 684, 374)}, iconic=True)
+        self.assertEqual(backend.realign_surfaces(1), 0)
+        self.assertEqual(moves, [])
+
+    def test_an_aligned_surface_is_left_alone_and_nothing_is_logged(self):
+        backend, moves = self.backend({21: ('Intermediate D3D Window', 300, 200)})
+        with self.assertNoLogs('smartgrid.platform.windows.backend', level='DEBUG'):
+            self.assertEqual(backend.realign_surfaces(1), 0)
+        self.assertEqual(moves, [])
+
+    def test_children_of_another_class_are_ignored(self):
+        backend, moves = self.backend({21: ('Chrome_RenderWidgetHostHWND', 684, 374), 22: ('Intermediate D3D Window 2', 684, 374)})
+        self.assertEqual(backend.realign_surfaces(1), 0)
+        self.assertEqual(moves, [])
+
+    def test_a_right_to_left_parent_is_skipped(self):
+        backend, moves = self.backend({21: ('Intermediate D3D Window', 684, 374)}, exstyle=0x00400000)
+        self.assertEqual(backend.realign_surfaces(1), 0)
+        self.assertEqual(moves, [])
+
+    def test_errors_never_escape(self):
+        backend, moves = self.backend({21: ('Intermediate D3D Window', 684, 374)})
+        backend.api.SetWindowPos = lambda *args: 1 / 0
+        with self.assertLogs('smartgrid.platform.windows.backend', level='DEBUG'):
+            self.assertEqual(backend.realign_surfaces(1), 0)
+
+    def test_a_successful_placement_and_a_clamp_realign_the_surfaces(self):
+        backend, moves = self.backend({})
+        seen = []
+        backend.realign_surfaces = seen.append
+        backend.api.IsIconic = backend.api.IsZoomed = lambda hwnd: False
+        backend.current = Rect(5, 5, 200, 200)
+        backend.window_rect = lambda hwnd: backend.current
+        backend.alive = lambda hwnd: True
+        backend.min_size = lambda hwnd: (100, 100)
+        backend._place_once = lambda hwnd, rect, force=False: setattr(backend, 'current', rect) or True
+        self.assertTrue(backend.place_result(7, Rect(0, 0, 150, 100)).success)
+        self.assertEqual(seen, [7])
+        self.assertFalse(backend.place_result(7, Rect(0, 0, 20, 20)).success)
+        self.assertEqual(seen, [7])
+        backend.clamp(8, Rect(0, 0, 300, 300))
+        self.assertEqual(seen, [7, 8])

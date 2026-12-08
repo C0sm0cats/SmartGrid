@@ -73,7 +73,7 @@ class Win32:
                 'IsWindow': (BOOL, [HWND]), 'IsWindowVisible': (BOOL, [HWND]), 'IsIconic': (BOOL, [HWND]), 'IsZoomed': (BOOL, [HWND]), 'IsHungAppWindow': (BOOL, [HWND]), 'MoveWindow': (BOOL, [HWND, C.c_int, C.c_int, C.c_int, C.c_int, BOOL]),
                 'GetWindow': (HWND, [HWND, UINT]), 'GetAncestor': (HWND, [HWND, UINT]),
                 'GetWindowThreadProcessId': (DWORD, [HWND, p(DWORD)]), 'GetWindowTextLengthW': (C.c_int, [HWND]),
-                'SetWindowTextW': (BOOL, [HWND, C.c_wchar_p]), 'GetWindowTextW': (C.c_int, [HWND, C.c_wchar_p, C.c_int]), 'GetClassNameW': (C.c_int, [HWND, C.c_wchar_p, C.c_int]),
+                'SetWindowTextW': (BOOL, [HWND, C.c_wchar_p]), 'GetWindowTextW': (C.c_int, [HWND, C.c_wchar_p, C.c_int]), 'GetClassNameW': (C.c_int, [HWND, C.c_wchar_p, C.c_int]), 'FindWindowExW': (HWND, [HWND, HWND, C.c_wchar_p, C.c_wchar_p]),
                 'GetWindowPlacement': (BOOL, [HWND, p(WINDOWPLACEMENT)]), 'SetWindowPlacement': (BOOL, [HWND, p(WINDOWPLACEMENT)]),
                 'SetWindowPos': (BOOL, [HWND, HWND, C.c_int, C.c_int, C.c_int, C.c_int, UINT]),
                 'BeginDeferWindowPos': (HANDLE, [C.c_int]), 'EndDeferWindowPos': (BOOL, [HANDLE]),
@@ -90,7 +90,7 @@ class Win32:
                 'DestroyWindow': (BOOL, [HWND]), 'DefWindowProcW': (LRESULT, [HWND, UINT, WPARAM, LPARAM]),
                 'SetLayeredWindowAttributes': (BOOL, [HWND, DWORD, BYTE, DWORD]), 'GetDC': (HDC, [HWND]), 'ReleaseDC': (C.c_int, [HWND, HDC]),
                 'DestroyIcon': (BOOL, [HANDLE]), 'GetIconInfo': (BOOL, [HANDLE, p(ICONINFO)]),
-                'GetCursorPos': (BOOL, [p(POINT)]), 'ClipCursor': (BOOL, [p(RECT)]), 'GetAsyncKeyState': (C.c_short, [C.c_int]),
+                'GetCursorPos': (BOOL, [p(POINT)]), 'ClientToScreen': (BOOL, [HWND, p(POINT)]), 'ClipCursor': (BOOL, [p(RECT)]), 'GetAsyncKeyState': (C.c_short, [C.c_int]),
             },
             'kernel32': {
                 'OpenProcess': (HANDLE, [DWORD, BOOL, DWORD]), 'CloseHandle': (BOOL, [HANDLE]),
