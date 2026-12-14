@@ -119,7 +119,10 @@ class WindowsBackend:
         if self.api.SetProcessDpiAwarenessContext:
             # ERROR_ACCESS_DENIED means the manifest/Qt already fixed awareness.
             self.api.SetProcessDpiAwarenessContext(C.c_void_p(-4))
-        self.catalogue = AppCatalogue(self.api)
+        # Names and icons of running applications are read off the scan; the
+        # controller is woken (an 'apps' event) once they are known.
+        self.catalogue = AppCatalogue(self.api, background=True)
+        self.catalogue.on_update = lambda: self._enqueue({'type': 'apps', 'hwnd': 0})
         self.last_result = None
         self._monitor_ids = {}
         self._monitor_areas = {}
@@ -377,6 +380,16 @@ class WindowsBackend:
     def discover_apps(self):
         self.discover_windows()
         return self.catalogue.discover()
+
+    def application(self, app_id):
+        """The application of an identity, listed or not, a former identity included."""
+        app = self.catalogue.application(app_id)
+        # A copy: the catalogue completes its refs from another thread.
+        return None if app is None else replace(app)
+
+    def app_aliases(self):
+        """Former identity -> identity of the same application."""
+        return self.catalogue.aliases()
 
     @physical
     def snapshot(self, hwnd):
@@ -1038,6 +1051,7 @@ class WindowsBackend:
         return InstanceGuard(name, self.api)
 
     def stop(self):
+        self.catalogue.close()
         with self._event_lock:
             self._event_stop.set()
             if self._events:

@@ -300,7 +300,7 @@ class Studio(QMainWindow):
         self.name_row=QWidget();name_layout=QHBoxLayout(self.name_row);name_layout.setContentsMargins(0,0,0,0)
         self.name_entry=QLineEdit();self.name_entry.setPlaceholderText('Layout name')
         self.name_entry.returnPressed.connect(self.confirm_name)
-        self.name_entry.textChanged.connect(lambda:self.replace_row.hide())
+        self.name_entry.textChanged.connect(lambda:self.replace_row.isVisible() and self._show_name_rows(True,False))
         name_layout.addWidget(self.name_entry,1)
         self.name_save=QPushButton('Save');self.name_save.setProperty('primary',True);self.name_save.clicked.connect(self.confirm_name);name_layout.addWidget(self.name_save)
         name_cancel=QPushButton('Cancel');name_cancel.clicked.connect(self._cancel_name);name_layout.addWidget(name_cancel)
@@ -308,16 +308,16 @@ class Studio(QMainWindow):
         self.replace_row=QWidget();replace_layout=QHBoxLayout(self.replace_row);replace_layout.setContentsMargins(0,0,0,0)
         self.replace_label=QLabel();replace_layout.addWidget(self.replace_label,1)
         cancel_replace=QPushButton('Cancel');cancel_replace.setAccessibleName('Cancel saving this layout')
-        cancel_replace.clicked.connect(lambda:(self.replace_row.hide(),self.name_row.hide(),self.name_entry.clear()));replace_layout.addWidget(cancel_replace)
-        change_name=QPushButton('Change name');change_name.clicked.connect(lambda:(self.replace_row.hide(),self.name_entry.setFocus()));replace_layout.addWidget(change_name)
+        cancel_replace.clicked.connect(lambda:(self._show_name_rows(False,False),self.name_entry.clear()));replace_layout.addWidget(cancel_replace)
+        change_name=QPushButton('Change name');change_name.clicked.connect(lambda:(self._show_name_rows(True,False),self.name_entry.setFocus()));replace_layout.addWidget(change_name)
         replace_button=QPushButton('Replace layout');replace_button.setProperty('danger',True);replace_button.clicked.connect(lambda:self.confirm_name(True));replace_layout.addWidget(replace_button)
         self.replace_row.setObjectName('replaceRow');self.replace_row.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.replace_row.setStyleSheet('#replaceRow { background:#392d2f; border:1px solid #825157; border-radius:9px; } #replaceRow QLabel { color:#f5d8d8; font-size:11px; }')
         replace_layout.setContentsMargins(9,7,9,7)
         self.replace_row.hide()
-        # Naming stays inline in the saved-layout section.
-        position=layout.indexOf(self.saved_controls)+1
-        layout.insertWidget(position,self.name_row);layout.insertWidget(position+1,self.replace_row)
+        # Naming stays inline, just above the footer: nothing above it moves,
+        # only the bottom edge of the grid does (see _show_name_rows).
+        layout.addWidget(self.name_row);layout.addWidget(self.replace_row)
         footer=QHBoxLayout()
         self.close_button=QPushButton("Cancel")
         self.close_button.clicked.connect(self._close_or_back)
@@ -706,6 +706,17 @@ class Studio(QMainWindow):
             if self.geometry().bottom()>screen.bottom():
                 self.move(self.x(),max(screen.top()+12,screen.bottom()-height-12))
 
+    def _show_name_rows(self,name,replace=False):
+        """Show or hide the name and replace rows. They take their room from
+        the grid or from a taller window, never from the footer."""
+        changed=False
+        for row,shown in ((self.name_row,name),(self.replace_row,replace)):
+            if row.isHidden()==bool(shown):
+                row.setVisible(bool(shown));changed=True
+        # On a small screen an open saved list gives room too.
+        self.saved_list.setMinimumHeight(60 if name or replace else 100)
+        if changed and self.isVisible(): self._fit_canvas()
+
     def _needed_height(self):
         """The height the Studio asks for now: a size hint only follows a
         change of the grid or of a row one layout request per level later."""
@@ -734,7 +745,7 @@ class Studio(QMainWindow):
             return
         self.mode=self.mode_combo.itemData(index)
         self.editing_saved=False
-        self.name_row.hide();self.replace_row.hide();self._cancel_merge()
+        self._show_name_rows(False);self._cancel_merge()
         if self.mode=='edit':
             self.template_id=self.template_combo.currentData()
         self.selected_index=-1
@@ -1158,9 +1169,9 @@ class Studio(QMainWindow):
         self._name_operation='save'
         self.name_save.setText('Save')
         if self.mode=='current' and self.name_row.isVisible():
-            self.name_row.hide();self.replace_row.hide();return
+            self._show_name_rows(False);return
         if current: self.name_entry.setText(current.name)
-        self.name_row.show();self.name_entry.setFocus()
+        self._show_name_rows(True);self.name_entry.setFocus()
 
     def confirm_name(self,replace=False):
         name=self.name_entry.text().strip()[:60]
@@ -1171,19 +1182,19 @@ class Studio(QMainWindow):
         if getattr(self,'_name_operation','save')=='rename':
             if any(t.id!=self.template_id and t.name.casefold()==name.casefold() for t in self.controller.templates):
                 self.show_error('A layout with this name already exists.');return
-            self.bridge.submit('rename_template',self.template_id,name,on_success=lambda _:(self.name_row.hide(),self.message.hide()))
+            self.bridge.submit('rename_template',self.template_id,name,on_success=lambda _:(self._show_name_rows(False),self.message.hide()))
             return
         existing=next((t for t in self.controller.templates if t.name.casefold()==name.casefold()),None)
         template_id=self.template_id if self.mode=='edit' else None
         if existing and not replace:
             self.replace_label.setText(f'“{existing.name}” already exists. Replace it?')
-            self.replace_row.show();return
+            self._show_name_rows(True,True);return
         if existing: template_id=existing.id
         profile=deepcopy(self.current_profile())
         key=self.local_key
         def saved(template):
             self.local_dirty.discard(key)
-            self.name_row.hide();self.replace_row.hide();self.name_entry.clear()
+            self._show_name_rows(False);self.name_entry.clear()
             # Show the saved layout's preview after saving.
             if template is not None and getattr(template,'id',None):
                 self.local_profiles.pop(key,None);self.local_histories.pop(key,None)
@@ -1215,7 +1226,7 @@ class Studio(QMainWindow):
         if template:
             self._name_operation='rename';self.name_entry.setText(template.name)
             self.name_save.setText('Save name')
-            self.name_row.show();self.name_entry.setFocus()
+            self._show_name_rows(True);self.name_entry.setFocus()
 
     def delete_template(self):
         template=next((t for t in self.controller.templates if t.id==self.template_id),None)
@@ -1278,8 +1289,10 @@ class Studio(QMainWindow):
 
     def _cancel_name(self):
         current=next((t for t in self.controller.templates if t.id==self.template_id),None) if self.mode=='edit' else None
+        # Hidden first: changing the text of a visible replace row would fit
+        # the window a first time.
+        self._show_name_rows(False)
         self.name_entry.setText(current.name if current else '')
-        self.name_row.hide();self.replace_row.hide()
 
     def _preferences(self):
         from .preferences import Preferences

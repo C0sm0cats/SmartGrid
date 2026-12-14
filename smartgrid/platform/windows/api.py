@@ -64,6 +64,7 @@ class Win32:
         self.shcore = C.WinDLL('shcore', use_last_error=True)
         self.gdi32 = C.WinDLL('gdi32', use_last_error=True)
         self.ole32 = C.WinDLL('ole32', use_last_error=True)
+        self.version = C.WinDLL('version', use_last_error=True)
         p = C.POINTER
         signatures = {
             'user32': {
@@ -108,6 +109,8 @@ class Win32:
             'ole32': {'CoInitializeEx': (LONG, [C.c_void_p, DWORD]), 'CoUninitialize': (None, []), 'CoTaskMemFree': (None, [C.c_void_p])},
             'shell32': {'SHParseDisplayName': (LONG, [C.c_wchar_p, C.c_void_p, p(C.c_void_p), DWORD, p(DWORD)]), 'ShellExecuteW': (C.c_ssize_t, [HWND, C.c_wchar_p, C.c_wchar_p, C.c_wchar_p, C.c_wchar_p, C.c_int]), 'SHGetFileInfoW': (ULONG_PTR, [C.c_wchar_p, DWORD, p(SHFILEINFO), UINT, UINT])},
             'shcore': {'GetDpiForMonitor': (LONG, [HMONITOR, C.c_int, p(UINT), p(UINT)])},
+            'version': {'GetFileVersionInfoSizeW': (DWORD, [C.c_wchar_p, p(DWORD)]), 'GetFileVersionInfoW': (BOOL, [C.c_wchar_p, DWORD, DWORD, C.c_void_p]),
+                'VerQueryValueW': (BOOL, [C.c_void_p, C.c_wchar_p, p(C.c_void_p), p(UINT)])},
             'gdi32': {'GetObjectW': (C.c_int, [HANDLE, C.c_int, C.c_void_p]), 'GetDIBits': (C.c_int, [HDC, HANDLE, UINT, UINT, C.c_void_p, C.c_void_p, UINT]), 'DeleteObject': (BOOL, [HANDLE]), 'CreateSolidBrush': (HANDLE, [DWORD])},
         }
         for dll, entries in signatures.items():

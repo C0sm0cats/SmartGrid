@@ -105,7 +105,7 @@ class TileCard(QAbstractButton):
             description += ". " + window.exclusion_reason
         self.setAccessibleName(description)
         self.setAccessibleDescription("Enter assigns, Delete clears, Shift+F10 opens the menu. Arrows move the selection; Ctrl+arrow swaps.")
-        self.setToolTip(description)
+        self.setToolTip(f'{description}\n{assignment.app_id}' if assignment else description)
         self.update()
 
     BADGES = {'ACTIVE': ('#244b59', None, '#aeeaff'), 'SHARED': ('#284055', None, '#a8cfff'),

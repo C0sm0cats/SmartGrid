@@ -114,14 +114,17 @@ class ApplicationLibrary(QWidget):
                 listing.clear()
                 for window in sorted(windows,key=lambda w:(w.app_id,w.ref.hwnd)) if index==0 else ():
                     app=apps.get(window.app_id);name=app.name if app else app_display_name(window.app_id)
-                    if query and query not in (name+' '+window.title+' '+displays.get(window.display_id,'')).casefold(): continue
+                    if query and query not in (name+' '+window.title+' '+displays.get(window.display_id,'')+' '+window.app_id).casefold(): continue
                     source=displays.get(window.display_id,window.display_id)
                     where=self.location(window) if self.location else source
-                    item=QListWidgetItem(application_icon(app),f'{window.title or name}\n{name} · {where}' if where else f'{window.title or name}\n{name}')
-                    item.setData(Qt.ItemDataRole.AccessibleTextRole,f'Assign window {window.title or name} to the selected tile')
+                    # The application first: several windows share a title, and
+                    # the identifier tells two programs of the same name apart.
+                    label=name if not window.title or window.title==name else f'{name} — {window.title}'
+                    item=QListWidgetItem(application_icon(app),f'{label}\n{where} · {window.app_id}' if where else f'{label}\n{window.app_id}')
+                    item.setData(Qt.ItemDataRole.AccessibleTextRole,f'Assign window {label} to the selected tile')
                     item.setData(Qt.ItemDataRole.UserRole,{'app_id':window.app_id,'window_id':window.ref.hwnd})
                     item.setData(Qt.ItemDataRole.UserRole+1,not window.eligible)
-                    item.setToolTip(f'{window.title}\n{source}\n{window.exclusion_reason or window.state}');listing.addItem(item)
+                    item.setToolTip(f'{label}\n{window.app_id}\n{source}\n{window.exclusion_reason or window.state}');listing.addItem(item)
                     if selected==item.data(Qt.ItemDataRole.UserRole): listing.setCurrentItem(item)
                 if index==1 and self.apps_loaded:
                     for app in sorted((a for a in apps.values() if a.installed),key=lambda a:a.name.casefold()):

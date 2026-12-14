@@ -16,6 +16,8 @@ class FakeBackend:
         self.apps = {app.id: replace(deepcopy(app), installed=True) for app in (apps or [])}
         for window in self.windows.values():
             self.apps.setdefault(window.app_id, ApplicationRef(window.app_id, window.app_id))
+        # Former identity -> identity of the same application.
+        self.aliases = {}
         self.callback = None
         self.minimums = {}
         self.failures = set()
@@ -46,6 +48,17 @@ class FakeBackend:
 
     def discover_apps(self):
         return deepcopy(list(self.apps.values()))
+
+    def application(self, app_id):
+        """The application of an identity, listed or not, a former identity included."""
+        app = self.apps.get(app_id)
+        if app is None and self.apps.get(self.aliases.get(app_id)) is not None:
+            return replace(self.apps[self.aliases[app_id]], id=app_id, aumid='', installed=False)
+        return app
+
+    def app_aliases(self):
+        """Former identity -> identity of the same application."""
+        return dict(self.aliases)
 
     def snapshot(self, hwnd):
         window = self.windows.get(hwnd)

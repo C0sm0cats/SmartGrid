@@ -123,7 +123,25 @@ class UITests(unittest.TestCase):
         settings=prefs.collect_settings()
         self.assertEqual(settings.gap,self.controller.settings.gap)
 
-    def test_common_overlays_are_listed_apart_and_can_be_restored(self):
+    def test_former_identity_of_an_application_is_no_second_rule_row(self):
+        from smartgrid.core.models import ApplicationRef
+        from PySide6.QtCore import Qt
+        alias,explorer='aumid:microsoft.windows.explorer',r'exe:c:\windows\explorer.exe'
+        # The former identity is in the list while an arrangement still holds it.
+        self.controller.apps=[ApplicationRef(explorer,'File Explorer',r'C:\Windows\explorer.exe','','',True),
+                              ApplicationRef(alias,'File Explorer',r'C:\Windows\explorer.exe')]
+        self.controller.app_aliases={alias:explorer}
+        prefs=Preferences(self.controller); self.widgets.append(prefs)
+        prefs._apps_loaded=True;prefs.refresh_rules()
+        def rows():
+            return [prefs.rules.topLevelItem(i).child(j).data(0,Qt.ItemDataRole.UserRole)
+                    for i in range(prefs.rules.topLevelItemCount()) for j in range(prefs.rules.topLevelItem(i).childCount())]
+        self.assertEqual([r for r in rows() if r in (alias,explorer)],[explorer])
+        self.assertEqual(prefs.app_input.findData(alias),-1)
+        # A rule saved under it stays listed, so that it can be removed.
+        prefs.excluded.setPlainText(alias);prefs.refresh_rules()
+        self.assertEqual(sorted(r for r in rows() if r in (alias,explorer)),sorted([alias,explorer]))
+
         from smartgrid.core.models import ApplicationRef
         from PySide6.QtCore import Qt
         self.controller.apps=[ApplicationRef('exe:spotify.exe','Spotify'),ApplicationRef('exe:code.exe','Code')]
@@ -712,6 +730,42 @@ class UITests(unittest.TestCase):
         self.assertIs(library.windows.item(0),original)
         self.assertIs(library.windows.currentItem(),original)
 
+    def test_open_window_rows_name_the_application_and_its_identifier(self):
+        from smartgrid.core.models import ApplicationRef,Display,Rect,WindowRecord,WindowRef
+        from smartgrid.platform.fake import FakeBackend
+        listed=r'exe:c:\program files\microsoft vs code\code.exe'
+        other=r'exe:c:\users\me\appdata\local\programs\cursor\code.exe'
+        with tempfile.TemporaryDirectory() as directory:
+            backend=FakeBackend([Display('d1','Main',Rect(0,0,1920,1080),primary=True)],
+                [WindowRecord(WindowRef(1,1,'g1'),listed,'notes.md',Rect(0,0,800,600),'d1'),
+                 WindowRecord(WindowRef(2,2,'g2'),other,'notes.md',Rect(0,0,800,600),'d1')],
+                [ApplicationRef(listed,'Visual Studio Code')])
+            backend.apps.pop(other)
+            controller=Controller(backend,Repository(directory));controller.refresh_apps();controller.start()
+            try:
+                self.assertNotIn(other,{a.id for a in controller.apps})
+                studio=Studio(controller);self.widgets.append(studio)
+                library=studio.library
+                library.section_buttons[0].setChecked(True);library.refresh_from_controller()
+                rows={library.windows.item(i).data(0x100)['app_id']:library.windows.item(i) for i in range(library.windows.count())}
+                self.assertEqual(set(rows),{listed,other})
+                first,second=rows[listed].text().split('\n')
+                self.assertTrue(first.startswith('Visual Studio Code'))
+                self.assertIn('notes.md',first)
+                self.assertIn(listed,second)
+                self.assertIn(library.location(controller.windows[0]) if library.location else 'Main',second)
+                self.assertIn(other,rows[other].text().split('\n')[1])
+                self.assertIn(listed,rows[listed].toolTip())
+                self.assertIn('Visual Studio Code',rows[listed].toolTip())
+                library.search.setText('programs\\cursor');library.refresh_from_controller()
+                self.assertEqual(library.windows.count(),1)
+                self.assertEqual(library.windows.item(0).data(0x100)['app_id'],other)
+                tips=[card.toolTip() for card in studio.canvas.cards]
+                self.assertTrue(any(listed in tip for tip in tips))
+                self.assertTrue(any(other in tip for tip in tips))
+            finally:
+                bridge_for(controller).shutdown();controller.quit()
+
     def test_library_remembers_each_search_and_does_not_rebuild_hidden_catalogue(self):
         studio=Studio(self.controller);self.widgets.append(studio)
         library=studio.library
@@ -1014,6 +1068,58 @@ class UITests(unittest.TestCase):
         card.setFocus();self.app.processEvents()
         self.assertTrue(card.hasFocus())
         self.assertNotEqual(card.grab().toImage(),without)
+
+    def test_naming_rows_keep_the_grid_and_footer_in_the_window(self):
+        profile=self.controller.draft('demo-primary',0).profile
+        self.controller.save_profile_template('Work',profile)
+        studio=Studio(self.controller);self.widgets.append(studio)
+        studio.show();self.settle()
+        def top(widget): return widget.mapTo(studio,widget.rect().topLeft()).y()
+        def bottom(widget): return widget.mapTo(studio,widget.rect().bottomLeft()).y()
+        screen=studio.screen().availableGeometry()
+        def fits(step):
+            for _ in range(10): self.app.processEvents()
+            need=studio._needed_height()
+            if studio.height()<screen.height()-24: self.assertLessEqual(need,studio.height(),step)
+            else:
+                # The window cannot grow any more: the saved list gives the rest.
+                self.assertLessEqual(studio.minimumSizeHint().height(),studio.height(),step)
+            self.assertLessEqual(studio.height(),screen.height()-24,step)
+            self.assertGreaterEqual(studio.canvas.minimumHeight(),120,step)
+            self.assertGreaterEqual(studio.canvas.height(),studio.canvas.minimumHeight(),step)
+            below=next(w for w in (studio.name_row,studio.replace_row,studio.save_button) if w.isVisible())
+            self.assertLess(bottom(studio.canvas),top(below),step)
+            self.assertTrue(studio.save_button.isVisible(),step)
+            self.assertLess(bottom(studio.name_row),top(studio.save_button),step)
+            self.assertLess(bottom(studio.save_button),studio.height(),step)
+        def naming(mode):
+            above=top(studio.canvas)
+            fits(mode)
+            studio.save_template();self.assertTrue(studio.name_row.isVisible(),mode);fits(mode+' name')
+            studio.name_entry.setText('Work');studio.confirm_name()
+            self.assertTrue(studio.replace_row.isVisible(),mode);fits(mode+' replace')
+            self.assertLess(bottom(studio.name_row),top(studio.replace_row),mode)
+            # Nothing above the grid is pushed down (on a full screen the
+            # open saved list shrinks instead).
+            if studio.saved_list.isVisible(): self.assertLessEqual(top(studio.canvas),above,mode)
+            else: self.assertEqual(top(studio.canvas),above,mode)
+            studio.name_entry.setText('Other');self.assertFalse(studio.replace_row.isVisible(),mode);fits(mode+' renamed')
+            studio._cancel_name();self.assertFalse(studio.name_row.isVisible(),mode);fits(mode+' cancelled')
+            # Cancelled from the replace row: the window is fitted once, not
+            # once per row.
+            studio.save_template();studio.name_entry.setText('Work');studio.confirm_name()
+            self.assertTrue(studio.replace_row.isVisible(),mode)
+            fit,fitted=studio._fit_canvas,[]
+            studio._fit_canvas=lambda *args,**kwargs:(fitted.append(1),fit(*args,**kwargs))[1]
+            try: studio._cancel_name()
+            finally: del studio._fit_canvas
+            self.assertEqual(len(fitted),1,mode)
+            self.assertFalse(studio.name_row.isVisible() or studio.replace_row.isVisible(),mode);fits(mode+' cancelled twice')
+        naming('current')
+        studio._activate_mode('new');self.settle();naming('new')
+        studio.mode_combo.setCurrentIndex(studio.mode_combo.findData('edit'));self.settle()
+        studio.edit_button.click();self.settle();naming('edit')
+        studio.hide();studio.close()
 
     def test_custom_view_keeps_the_footer_on_a_small_screen(self):
         studio=Studio(self.controller);self.widgets.append(studio)

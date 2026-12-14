@@ -72,6 +72,12 @@ class Controller:
         self.displays = []
         self.windows = []
         self.apps = []
+        # True once the installed applications were listed: self.apps also
+        # receives the applications of the open windows, at each scan.
+        self._apps_listed = False
+        # Former identity -> identity of the same application (File Explorer's
+        # Start menu AppID); read from the backend with the window applications.
+        self.app_aliases = {}
         self.active_spaces = {}
         self.drafts = {}
         self._draft_windows = {}
@@ -404,6 +410,11 @@ class Controller:
         if message is not None and self._last_error == message:
             self.last_error = ""
 
+    def _clear_stale_error(self):
+        """Before an explicit arrangement: an older error must not read as its failure."""
+        if self._last_error and self._last_error not in self._condition_errors.values():
+            self.last_error = ""
+
     def _expire_error(self):
         if (self._last_error and self._last_error not in self._condition_errors.values()
                 and time.monotonic() - self._last_error_at > self.ERROR_LIFETIME):
@@ -457,7 +468,7 @@ class Controller:
         if window.app_id in self.settings.overlay_apps_added:
             return True
         if getattr(self, '_app_names', (None,))[0] is not self.apps:
-            self._app_names = (self.apps, {a.id: a.name for a in self.apps})
+            self._app_names = (self.apps, {a.id: self._rule_name(a) for a in self.apps})
         name = self._app_names[1].get(window.app_id) or app_display_name(window.app_id)
         words = overlay_words(self.settings.overlay_words_added, self.settings.overlay_words_removed)
         # A window placed in a tile is never taken for a notification by its
@@ -467,6 +478,17 @@ class Controller:
         width, height = (0, 10**6) if tiled else (window.rect.width, window.rect.height)
         return bool(excluded_app(name, words) or
                     excluded_window(window.title, window.app_id, width, height, words))
+
+    @staticmethod
+    def _rule_name(app):
+        """The name the built-in exclusions are matched on: the Start menu
+        name, else the executable's own name. The description of an executable
+        missing from the Start menu ('OBS Studio' for obs64) names it for the
+        user only: a keyword in it must not exclude the application."""
+        if app.installed or not app.executable:
+            return app.name
+        name = app.executable.replace('/', '\\').rsplit('\\', 1)[-1]
+        return name.rsplit('.', 1)[0] if name.lower().endswith(('.exe', '.com')) else name
 
     def always_floating(self, window):
         """Kept out of the grid by an application rule, not by the user."""
@@ -597,8 +619,52 @@ class Controller:
     def refresh_apps(self):
         with self._lock:
             self.apps = self.backend.discover_apps()
+            self._apps_listed = True
+            self._merge_window_apps()
             self._notify()
         return self.apps
+
+    def _merge_window_apps(self):
+        """Add the applications of the open windows missing from self.apps.
+
+        The catalogue is a lazy snapshot: without this a window opened since,
+        or one that is in no Start menu, has no name and no icon. The entry of
+        such an application follows the backend (its name and icon are read
+        after the scan that found it); a Start menu entry is never replaced.
+        True when self.apps changed."""
+        if getattr(self, '_app_ids', (None,))[0] is not self.apps:
+            self._app_ids = (self.apps, {a.id: a for a in self.apps})
+        known = self._app_ids[1]
+        lookup = getattr(self.backend, 'application', None)
+        if lookup is None:
+            catalogue = getattr(getattr(self.backend, 'catalogue', None), 'apps', None)
+            lookup = catalogue.get if isinstance(catalogue, dict) else None
+        if lookup is None:
+            return False
+        aliases = getattr(self.backend, 'app_aliases', None)
+        self.app_aliases = dict(aliases()) if aliases else {}
+        wanted = {w.app_id for w in self.windows}
+        if self.app_aliases:
+            # A former identity still in an arrangement keeps a name, an icon
+            # and a launch target.
+            wanted |= {a.app_id for p in (*self.profiles.values(), *(d.profile for d in self.drafts.values()))
+                       for a in p.assignments if a and a.app_id in self.app_aliases}
+        apps = None
+        for app_id in sorted(wanted):
+            current = known.get(app_id)
+            if current is not None and current.installed:
+                continue
+            fresh = lookup(app_id)
+            if fresh is None or fresh == current:
+                continue
+            if apps is None:
+                apps = dict(known)
+            apps[app_id] = deepcopy(fresh)
+        if apps is None:
+            return False
+        # A new list: the caches keyed on the list identity are rebuilt.
+        self.apps = list(apps.values())
+        return True
 
     def refresh(self, auto=True):
         with self._lock:
@@ -622,6 +688,7 @@ class Controller:
                     if self._hotkeys:
                         self.hotkey_conflicts=self._hotkeys.register(DEFAULT_HOTKEYS | self.settings.hotkeys)
             self.windows = self.backend.discover_windows()
+            apps_changed = self._merge_window_apps()
             for window in self.windows:
                 window.floating = window.ref.hwnd in self._floating or self._ruled_out(window)
             live = {w.ref.hwnd: w for w in self.windows}
@@ -739,7 +806,7 @@ class Controller:
                          'not running' if not self.running else 'paused' if self.paused else
                          f'window {sorted(self._interacting)} held' if self._interacting else 'swap mode')
             self._update_border()
-            if changed or previous!=live or previous_profiles!=self.profiles or previous_error!=self.last_error:
+            if changed or apps_changed or previous!=live or previous_profiles!=self.profiles or previous_error!=self.last_error:
                 self._notify()
         return self.windows
 
@@ -1140,6 +1207,11 @@ class Controller:
         if kind == "display_change":
             self._last_display_change = time.monotonic()
         with self._lock:
+            if kind == "apps":
+                # The name or the icon of a running application was read.
+                if self._merge_window_apps():
+                    self._notify()
+                return
             if kind in ("move_start", "resize_start", "movesize_start") and hwnd:
                 # Start following the gesture at once: no full rescan here.
                 # Only an unknown window needs one.
@@ -1640,6 +1712,27 @@ class Controller:
                     used.add(hwnd)
         return assignments
 
+    @staticmethod
+    def _fit_custom(assignments, capacity):
+        """Bring a list longer than a custom layout back inside its tiles.
+
+        After an overflow (a window opened, then closed) or in a template with
+        empty entries at the end, the list is longer than the tiles although
+        its occupants fit. The occupants beyond the tiles take the free tiles;
+        those already inside keep their tile. A pinned or pending entry beyond
+        the tiles does not move: the list is returned unchanged and the layout
+        stays in overflow."""
+        tail = [a for a in assignments[capacity:] if a is not None]
+        if any(a.pinned or a.window_id is None for a in tail):
+            return assignments
+        head = list(assignments[:capacity])
+        free = [i for i, a in enumerate(head) if a is None]
+        if len(tail) > len(free):
+            return assignments
+        for index, assignment in zip(free, tail):
+            head[index] = assignment
+        return head
+
     def _profile_rects(self, profile, assignments=None):
         display = self._display(profile.display_id)
         slots = profile.assignments if assignments is None else assignments
@@ -1693,7 +1786,9 @@ class Controller:
         # Custom layouts keep tile positions (no compaction) while their tiles can
         # hold the windows; an overflowing custom layout falls back to Auto, which
         # grows, shrinks and compacts like any classic layout.
-        custom_fits = profile.preset == "custom" and sum(a is not None for a in assignments) <= len(profile.tiles)
+        if profile.preset == "custom" and len(assignments) > len(profile.tiles):
+            assignments = self._fit_custom(assignments, len(profile.tiles))
+        custom_fits = profile.preset == "custom" and len(assignments) <= len(profile.tiles)
         if not custom_fits and (compact or (self.settings.compact_minimize and include_new and not keep_gaps)):
             assignments = compact_assignments([
                 None if a and not a.pinned and a.window_id in self._manual_minimized else a
@@ -1878,6 +1973,7 @@ class Controller:
                     self.backend.show(hwnd)
                     self._hidden_by_template.discard(hwnd)
             self.refresh(auto=False)
+            self._clear_stale_error()
             self._apply_profile(profile, include_new=True, compact=True, explicit=True)
             # Undone only when it changed something: arranging windows already
             # in place must not empty Redo.
@@ -2176,8 +2272,16 @@ class Controller:
         template = next((t for t in self.templates if t.id == template_id), None)
         if not template:
             raise ValueError("Layout not found.")
+        assignments = deepcopy(template.assignments)
+        # Templates saved up to 2.0.43 may carry empty entries beyond their tiles.
+        while template.preset == 'custom' and len(assignments) > len(template.tiles) and assignments[-1] is None:
+            assignments.pop()
+        # Saved under a former identity: the windows report the current one.
+        for assignment in assignments:
+            if assignment and assignment.app_id in self.app_aliases:
+                assignment.app_id = self.app_aliases[assignment.app_id]
         return SpaceProfile(display_id, space, template.preset, deepcopy(template.tiles),
-                            deepcopy(template.assignments), template.ratio)
+                            assignments, template.ratio)
 
     def preview_template(self, template_id, display_id, space):
         with self._lock:
@@ -2209,21 +2313,41 @@ class Controller:
         with self._lock:
             self._require_desktop()
             self.refresh(auto=False)
-            if not self.apps:
+            if not self._apps_listed:
                 self.refresh_apps()
             profile=deepcopy(profile)
             display_id,space=profile.display_id,profile.space
             self._profile_rects(profile)
-            self.history.push(self._snapshot())
+            before = self._snapshot()
+            drafts, draft_histories, status = dict(self.drafts), dict(self._draft_histories), self.status
             self._generation += 1
             waiting = self._take_pending((display_id, space))
             self.running, self.paused = True, False
             self.profiles[(display_id, space)] = profile
             self.active_spaces[display_id] = space
+            self._clear_stale_error()
             try:
                 self._apply_profile(profile, launch_missing=True, hide_surplus=True, compact=True, explicit=True, waiting=waiting)
+            except Exception:
+                # A template that cannot be placed must not stay the live
+                # layout, nor leave the desktop half arranged: the profiles,
+                # the launches in progress and the windows already hidden or
+                # moved go back as they were. An older error is not put back.
+                waiting.clear()
+                try:
+                    # Also takes back the launches in progress it had set aside
+                    # or cancelled; an application it opened is not awaited.
+                    self._restore_snapshot(before)
+                except Exception:
+                    # The windows could not all be put back: Undo still can.
+                    log.exception("A failed restore could not be rolled back")
+                    self.history.push(before)
+                self.drafts, self._draft_histories = drafts, draft_histories
+                self.status = status
+                raise
             finally:
                 self._settle_waiting(waiting, profile)
+            self.history.push(before)
             self.repository.remember_variant(profile)
             self.drafts[(display_id, space)] = Draft(deepcopy(profile))
             self._save()
@@ -3324,7 +3448,7 @@ class Controller:
                 # One minimized while maximized comes back in front at once.
                 if not getattr(self.backend, "recall_maximized", lambda h: False)(recalled):
                     self.backend.show(recalled)
-            if not self.apps:
+            if not self._apps_listed:
                 self.refresh_apps()
             self._apply_profile(profile, launch_missing=opens, launch_only=index)
             if recalled:

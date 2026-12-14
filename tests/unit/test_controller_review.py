@@ -8,6 +8,7 @@ import time
 import unittest
 
 from smartgrid.core.controller import DISPLAY_SETTLE, Controller
+from smartgrid.core.geometry import effective_layout
 from smartgrid.core.models import (ApplicationRef, Assignment, Display, LayoutTemplate,
     Rect, SpaceProfile, Tile, WindowRecord, WindowRef)
 from smartgrid.platform.fake import FakeBackend
@@ -2251,6 +2252,326 @@ class OverflowCompactionTests(unittest.TestCase):
             before=backend.windows[3].rect
             backend.windows[2].state='minimized';controller.refresh()
             self.assertEqual(backend.windows[3].rect,before)
+
+
+class CustomOverflowReturnTests(unittest.TestCase):
+    """A custom layout left longer than its tiles: 'This layout does not have enough tiles.'"""
+    @staticmethod
+    def tiles():
+        return [Tile(f't{r}{c}',c/5,r/3,1/5,1/3) for r in range(3) for c in range(5)]
+
+    def pinned(self, directory, trailing=0, preset='custom'):
+        display=Display('d1','D',Rect(0,0,3840,2160),primary=True)
+        backend=FakeBackend([display],[record(i,f'app{i}') for i in range(1,16)],[])
+        controller=Controller(backend,Repository(directory))
+        controller.start()
+        pins=[Assignment(f'app{i}',None,True) for i in range(1,16)]
+        controller.templates.append(LayoutTemplate('t','T',preset,self.tiles() if preset=='custom' else [],pins+[None]*trailing))
+        return controller,backend
+
+    def rects(self, backend):
+        return [backend.windows[i].rect for i in range(1,16)]
+
+    def test_window_opened_then_closed_returns_to_the_custom_tiles(self):
+        with tempfile.TemporaryDirectory() as directory:
+            controller,backend=self.pinned(directory)
+            controller.restore_template('t','d1',0)
+            profile=controller.profile('d1',0)
+            custom=self.rects(backend)
+            self.assertEqual(custom,controller._profile_rects(profile))
+            backend.add_window('new',99);controller.refresh()
+            self.assertEqual(len(controller.profile('d1',0).assignments),16)
+            self.assertNotEqual(self.rects(backend),custom)
+            backend.remove_window(99);controller.refresh()
+            profile=controller.profile('d1',0)
+            self.assertEqual([a.window_id for a in profile.assignments],list(range(1,16)))
+            self.assertEqual(self.rects(backend),custom)
+            self.assertEqual(controller.last_error,'')
+            controller._reflow_all(include_new=True)
+            self.assertEqual(self.rects(backend),custom)
+
+    def test_arrange_after_the_overflow_returned(self):
+        with tempfile.TemporaryDirectory() as directory:
+            controller,backend=self.pinned(directory)
+            controller.restore_template('t','d1',0)
+            custom=self.rects(backend)
+            backend.add_window('new',99);controller.refresh()
+            backend.remove_window(99);controller.refresh()
+            controller.arrange('d1')
+            self.assertEqual(len(controller.profile('d1',0).assignments),15)
+            self.assertEqual(self.rects(backend),custom)
+            self.assertEqual(controller.last_error,'')
+
+    def test_live_profile_longer_than_its_tiles_is_placed(self):
+        # The state 2.0.53 left behind: 16 entries, the last one empty.
+        with tempfile.TemporaryDirectory() as directory:
+            controller,backend=self.pinned(directory)
+            controller.restore_template('t','d1',0)
+            custom=self.rects(backend)
+            controller.profile('d1',0).assignments.append(None)
+            controller._reflow_all(include_new=True)
+            controller.arrange('d1')
+            self.assertEqual(len(controller.profile('d1',0).assignments),15)
+            self.assertEqual(self.rects(backend),custom)
+
+    def test_unpinned_window_beyond_the_tiles_takes_the_free_tile(self):
+        with tempfile.TemporaryDirectory() as directory:
+            display=Display('d1','D',Rect(0,0,1920,1080),primary=True)
+            backend=FakeBackend([display],[record(i) for i in range(1,5)],[])
+            controller=Controller(backend,Repository(directory))
+            profile=controller.profile('d1',0)
+            profile.preset='custom';profile.tiles=[Tile('a',0,0,.5,1),Tile('b',.5,0,.5,.5),Tile('c',.5,.5,.5,.5)]
+            controller.settings.compact_minimize=False
+            controller.start()
+            self.assertEqual(len(controller.profile('d1',0).assignments),4)
+            backend.remove_window(2);controller.refresh()
+            profile=controller.profile('d1',0)
+            self.assertEqual([a.window_id for a in profile.assignments],[1,4,3])
+            self.assertEqual([backend.windows[i].rect for i in (1,4,3)],controller._profile_rects(profile))
+            self.assertEqual(controller.last_error,'')
+
+    def test_pin_beyond_the_tiles_keeps_the_auto_overflow(self):
+        with tempfile.TemporaryDirectory() as directory:
+            display=Display('d1','D',Rect(0,0,1920,1080),primary=True)
+            backend=FakeBackend([display],[record(i,f'app{i}') for i in range(1,4)],[])
+            controller=Controller(backend,Repository(directory))
+            profile=controller.profile('d1',0)
+            profile.preset='custom';profile.tiles=[Tile('a',0,0,.5,1),Tile('b',.5,0,.5,1)]
+            profile.assignments=[Assignment('app1',1),None,Assignment('app3',3,True),None]
+            controller.start()
+            profile=controller.profile('d1',0)
+            self.assertEqual(profile.assignments[2],Assignment('app3',3,True))
+            self.assertEqual(len(profile.assignments),3)
+            self.assertNotEqual(effective_layout(profile,runtime=True)[0],'custom')
+            self.assertEqual(len(controller._profile_rects(profile)),3)
+
+    def test_restoring_a_custom_template_with_trailing_empty_entries(self):
+        for trailing in (1,3):
+            with tempfile.TemporaryDirectory() as directory:
+                controller,backend=self.pinned(directory,trailing)
+                result=controller.restore_template('t','d1',0)
+                profile=controller.profile('d1',0)
+                self.assertEqual(sorted(result.placed),list(range(1,16)))
+                self.assertEqual(len(profile.assignments),15)
+                self.assertEqual(self.rects(backend),controller._profile_rects(profile))
+                self.assertEqual(controller.last_error,'')
+                # Not through the template loader either (an edited template).
+                edited=SpaceProfile('d1',0,'custom',self.tiles(),[Assignment(f'app{i}',None,True) for i in range(1,16)]+[None]*trailing)
+                controller.restore_profile(edited)
+                self.assertEqual(len(controller.profile('d1',0).assignments),15)
+
+    def test_failed_restore_leaves_the_profiles_unchanged(self):
+        with tempfile.TemporaryDirectory() as directory:
+            controller,backend=self.pinned(directory)
+            controller.draft('d1',0)
+            profiles=deepcopy(controller.profiles);drafts=deepcopy(controller.drafts)
+            undo=controller.history.undo_count
+            def fail(*args,**kwargs):
+                raise ValueError('This layout does not have enough tiles.')
+            controller._place_profile=fail
+            with self.assertRaises(ValueError):
+                controller.restore_template('t','d1',0)
+            self.assertEqual(controller.profiles,profiles)
+            self.assertEqual(controller.drafts,drafts)
+            self.assertEqual(controller.history.undo_count,undo)
+
+    def test_restore_failing_mid_placement_puts_the_desktop_back(self):
+        with tempfile.TemporaryDirectory() as directory:
+            display=Display('d1','D',Rect(0,0,1920,1080),primary=True)
+            backend=FakeBackend([display],[record(i,f'app{i}') for i in range(1,5)],[ApplicationRef('late','Late'),ApplicationRef('new','New')])
+            backend.auto_launch=False
+            controller=Controller(backend,Repository(directory))
+            controller.start()
+            # A launch in progress, and an older error.
+            controller.restore_profile(SpaceProfile('d1',0,assignments=[Assignment(f'app{i}',None) for i in range(1,5)]+[Assignment('late',None,True)]))
+            controller.refresh()
+            pending=deepcopy(controller._pending)
+            self.assertEqual([p['app_id'] for p in pending.values()],['late'])
+            controller.templates.append(LayoutTemplate('t','T','auto',[],[Assignment('app1',None,True),Assignment('new',None,True),Assignment('app2',None,True)]))
+            profiles=deepcopy(controller.profiles);hidden=set(controller._hidden_by_template)
+            rects={h:w.rect for h,w in backend.windows.items()}
+            undo=controller.history.undo_count
+            controller.last_error='An older error.'
+            place,calls=backend.place,[]
+            def fail(hwnd,rect,*args,**kwargs):
+                calls.append(hwnd)
+                if len(calls)==2:
+                    raise OSError('The window stopped answering.')
+                return place(hwnd,rect,*args,**kwargs)
+            backend.place=fail
+            with self.assertRaises(OSError):
+                controller.restore_template('t','d1',0)
+            backend.place=place
+            self.assertGreaterEqual(len(calls),2)
+            self.assertTrue({('minimize',3),('minimize',4)}<=set(o[:2] for o in backend.operations))
+            self.assertEqual(backend.launches,['late','new'])
+            # Windows 3 and 4 were hidden, window 1 moved, 'new' launched.
+            self.assertEqual({h:w.state for h,w in backend.windows.items()},{h:'normal' for h in range(1,5)})
+            self.assertEqual({h:w.rect for h,w in backend.windows.items()},rects)
+            self.assertEqual(controller._hidden_by_template,hidden)
+            self.assertEqual(controller.profiles,profiles)
+            self.assertEqual(controller._pending,pending)
+            self.assertNotIn('late',[p['app_id'] for p in controller._cancelled_launches])
+            self.assertEqual(controller.history.undo_count,undo)
+            self.assertTrue(controller.running)
+            # N1: the error cleared before the attempt is not armed again.
+            self.assertEqual(controller.last_error,'')
+
+    def test_restore_that_cannot_be_rolled_back_leaves_an_undo(self):
+        with tempfile.TemporaryDirectory() as directory:
+            display=Display('d1','D',Rect(0,0,1920,1080),primary=True)
+            backend=FakeBackend([display],[record(i,f'app{i}') for i in range(1,5)],[])
+            controller=Controller(backend,Repository(directory))
+            controller.start()
+            controller.templates.append(LayoutTemplate('t','T','auto',[],[Assignment(f'app{i}',None,True) for i in (4,3,2,1)]))
+            before={h:w.rect for h,w in backend.windows.items()}
+            undo=controller.history.undo_count
+            place,calls=backend.place,[]
+            def fail(hwnd,rect,*args,**kwargs):
+                calls.append(hwnd)
+                if len(calls)>=2:
+                    raise OSError('The window stopped answering.')
+                return place(hwnd,rect,*args,**kwargs)
+            backend.place=fail
+            with self.assertLogs('smartgrid.core.controller','ERROR'), self.assertRaises(OSError):
+                controller.restore_template('t','d1',0)
+            backend.place=place
+            # One window moved and could not be put back: Undo does it.
+            self.assertNotEqual({h:w.rect for h,w in backend.windows.items()},before)
+            self.assertEqual(controller.history.undo_count,undo+1)
+            controller.undo()
+            self.assertEqual({h:w.rect for h,w in backend.windows.items()},before)
+
+    def test_successful_restore_and_arrange_clear_an_older_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            controller,backend=self.pinned(directory)
+            controller.last_error='This layout does not have enough tiles.'
+            controller.restore_template('t','d1',0)
+            self.assertEqual(controller.last_error,'')
+            controller.last_error='This layout does not have enough tiles.'
+            controller.arrange('d1')
+            self.assertEqual(controller.last_error,'')
+            # A lasting condition is not an old error.
+            controller._condition_error('desktop','Still true.')
+            controller.arrange('d1')
+            self.assertEqual(controller.last_error,'Still true.')
+
+    def test_classic_layouts_with_trailing_empty_entries_are_unchanged(self):
+        for preset in ('auto','5x3'):
+            for trailing in (0,1,3):
+                with tempfile.TemporaryDirectory() as directory:
+                    controller,backend=self.pinned(directory,trailing,preset)
+                    controller.restore_template('t','d1',0)
+                    profile=controller.profile('d1',0)
+                    self.assertEqual(profile.preset,preset)
+                    self.assertEqual([a.window_id for a in profile.assignments],list(range(1,16)))
+                    self.assertEqual(effective_layout(profile,runtime=True)[0],'5x3')
+                    self.assertEqual(controller.last_error,'')
+
+
+class WindowApplicationTests(unittest.TestCase):
+    def test_refresh_adds_the_applications_of_open_windows(self):
+        with tempfile.TemporaryDirectory() as directory:
+            display=Display('d1','D',Rect(0,0,1920,1080),primary=True)
+            backend=FakeBackend([display],[record(1,'listed')],[ApplicationRef('listed','Listed','listed.exe')])
+            controller=Controller(backend,Repository(directory))
+            controller.refresh_apps()
+            listed=next(a for a in controller.apps if a.id=='listed')
+            # Changed since the catalogue was read, and a program started since.
+            backend.apps['listed']=ApplicationRef('listed','Renamed','other.exe')
+            backend.apps['late']=ApplicationRef('late','Late App','late.exe','','late.png')
+            backend.windows[2]=record(2,'late')
+            controller.refresh()
+            apps={a.id:a for a in controller.apps}
+            self.assertEqual(apps['late'],ApplicationRef('late','Late App','late.exe','','late.png'))
+            self.assertEqual(apps['listed'],listed)
+            self.assertEqual(len(controller.apps),2)
+            same=controller.apps
+            controller.refresh()
+            self.assertIs(controller.apps,same)
+
+    def test_name_and_icon_read_after_the_scan_reach_the_merged_entry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            display=Display('d1','D',Rect(0,0,1920,1080),primary=True)
+            backend=FakeBackend([display],[record(1,'listed'),record(2,'late')],[ApplicationRef('listed','Listed','listed.exe')])
+            backend.apps['late']=ApplicationRef('late','late',r'C:\late.exe')
+            controller=Controller(backend,Repository(directory))
+            controller.refresh_apps()
+            notified=[]
+            controller.subscribe(lambda *args:notified.append(1))
+            listed=next(a for a in controller.apps if a.id=='listed')
+            # The backend completes its refs later, from its worker thread.
+            backend.apps['late']=ApplicationRef('late','Late App',r'C:\late.exe','','late.png')
+            backend.apps['listed']=replace(backend.apps['listed'],name='Renamed')
+            before=controller.apps
+            controller._handle_event({'type':'apps','hwnd':0})
+            apps={a.id:a for a in controller.apps}
+            self.assertEqual(apps['late'],ApplicationRef('late','Late App',r'C:\late.exe','','late.png'))
+            self.assertIs(apps['listed'],listed)
+            self.assertEqual([a.id for a in controller.apps],[a.id for a in before])
+            self.assertIsNot(controller.apps,before)
+            self.assertTrue(notified)
+            # Nothing new: no new list, no notification.
+            del notified[:];same=controller.apps
+            controller._handle_event({'type':'apps','hwnd':0})
+            self.assertIs(controller.apps,same)
+            self.assertFalse(notified)
+
+    def test_builtin_exclusions_match_the_executable_name_of_an_unlisted_application(self):
+        with tempfile.TemporaryDirectory() as directory:
+            display=Display('d1','D',Rect(0,0,1920,1080),primary=True)
+            obs,snip=r'exe:c:\apps\obs64.exe',r'exe:c:\apps\tool.exe'
+            backend=FakeBackend([display],[record(1,obs),record(2,snip),record(3,'listed')],[ApplicationRef('listed','OBS Studio','listed.exe')])
+            # Not in the Start menu: named by their file description.
+            backend.apps[obs]=ApplicationRef(obs,'OBS Studio',r'C:\Apps\obs64.exe','','obs.png')
+            backend.apps[snip]=ApplicationRef(snip,'Tool',r'C:\Apps\obs.exe')
+            controller=Controller(backend,Repository(directory))
+            controller.start()
+            windows={w.ref.hwnd:w for w in controller.windows}
+            self.assertEqual(next(a.name for a in controller.apps if a.id==obs),'OBS Studio')
+            # 'obs64' is no keyword; the description 'OBS Studio' must not make it one.
+            self.assertFalse(controller._ruled_out(windows[1]))
+            # The executable name still is what a keyword matches.
+            self.assertTrue(controller._ruled_out(windows[2]))
+            # A Start menu name is matched as before.
+            self.assertTrue(controller._ruled_out(windows[3]))
+
+    def test_former_identity_is_resolved_without_a_second_application(self):
+        with tempfile.TemporaryDirectory() as directory:
+            display=Display('d1','D',Rect(0,0,1920,1080),primary=True)
+            alias,explorer='aumid:microsoft.windows.explorer',r'exe:c:\windows\explorer.exe'
+            backend=FakeBackend([display],[record(1,'other')],[ApplicationRef(explorer,'File Explorer',r'C:\Windows\explorer.exe','','explorer.ico')])
+            backend.aliases={alias:explorer};backend.auto_launch=False
+            controller=Controller(backend,Repository(directory))
+            controller.start();controller.refresh_apps()
+            self.assertEqual(controller.app_aliases,{alias:explorer})
+            self.assertNotIn(alias,[a.id for a in controller.apps])
+            # A template saved under the former identity opens the application
+            # and waits for the window under the identity it reports.
+            controller.templates.append(LayoutTemplate('t','T','auto',[],[Assignment(alias,None,True)]))
+            controller.restore_template('t','d1',0)
+            self.assertEqual(backend.launches,[explorer])
+            self.assertEqual(controller.profile('d1',0).assignments[0].app_id,explorer)
+            backend.add_window(explorer,9);controller.refresh()
+            self.assertEqual(controller.profile('d1',0).assignments[0].window_id,9)
+            self.assertFalse(controller._pending)
+            # An arrangement still holding the former identity names it.
+            controller.profile('d1',0).assignments.append(Assignment(alias,None,True))
+            controller.refresh()
+            named=next(a for a in controller.apps if a.id==alias)
+            self.assertEqual((named.name,named.executable,named.icon_path,named.installed),('File Explorer',r'C:\Windows\explorer.exe','explorer.ico',False))
+
+    def test_window_applications_do_not_stand_for_the_catalogue(self):
+        with tempfile.TemporaryDirectory() as directory:
+            display=Display('d1','D',Rect(0,0,1920,1080),primary=True)
+            backend=FakeBackend([display],[record(1,'open')],[ApplicationRef('closed','Closed')])
+            backend.auto_launch=False
+            controller=Controller(backend,Repository(directory))
+            controller.start()
+            self.assertEqual([a.id for a in controller.apps],['open'])
+            # The installed applications are still read before a restore.
+            controller.restore_profile(SpaceProfile('d1',0,assignments=[Assignment('closed',None,True)]))
+            self.assertEqual(backend.launches,['closed'])
 
 
 class SwapArrowTests(unittest.TestCase):

@@ -548,7 +548,10 @@ class Preferences(QDialog):
         # Rules saved under a full app ID are listed even when the app is not
         # installed here, so that they can be removed.
         saved={k for k in (*self.positions,*self.colors) if ':' in k}
-        ids=set(known)|included|excluded|saved|{w.app_id for w in self.controller.windows if w.eligible}
+        # A former identity of an application (File Explorer's Start menu
+        # AppID) is no second row: listed only while a rule is saved under it.
+        aliases=set(getattr(self.controller,'app_aliases',()))
+        ids=(set(known)-aliases)|included|excluded|saved|{w.app_id for w in self.controller.windows if w.eligible}
         builtin=self.controls['builtin_exclusions'].isChecked()
         words=overlay_words(self.words_added,self.words_removed)
         signature=(query,builtin,words,tuple(self.apps_added),tuple(sorted(included)),tuple(sorted(excluded)),tuple(sorted(self.positions.items())),tuple(sorted(self.colors.items())),tuple((i,known[i].name,known[i].icon_path) for i in sorted(known)),tuple(sorted(ids)))
