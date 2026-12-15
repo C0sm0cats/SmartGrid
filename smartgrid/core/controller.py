@@ -29,6 +29,10 @@ FORCED_MINIMUM = (160, 120)
 PREVIEW_INTERVAL = .008
 # Seconds a display change is left to settle before windows are arranged.
 DISPLAY_SETTLE = 2.0
+# Floating windows SmartGrid places: their share of the work area, and how far
+# each stands down and right of the one before.
+CASCADE_SHARE = (6, 10)
+CASCADE_STEP = 40
 
 # Height of a title bar with its buttons, in logical pixels, with some margin
 # for those drawn by applications.
@@ -105,6 +109,16 @@ class Controller:
         self._hidden_by_template = set()
         self._floating = set()
         self._float_slots = {}
+        # Floating windows SmartGrid placed, in the order they joined, per
+        # (Windows desktop, display): one centred cascade each. A window the
+        # user moves or resizes, closes or tiles again leaves it.
+        self._cascade = {}
+        # hwnd -> (place asked for, place the window took): what SmartGrid
+        # last gave a floating window. A member found elsewhere was moved by
+        # something else and is no longer one.
+        self._cascade_given = {}
+        # Where a floating window stood when its move or resize started.
+        self._free_origins = {}
         self._pending = {}
         self._cancelled_launches = []
         self._late_unmanaged = set()
@@ -680,7 +694,7 @@ class Controller:
                 self._desktop_id=desktop
                 self.history.clear();self._hide_overlay();self._clear_border()
                 self._last_tiled_selection=None
-                self._interacting.clear();self._free_moving.clear();self._move_origins.clear();self._resize_snapshot=None
+                self._interacting.clear();self._free_moving.clear();self._free_origins.clear();self._move_origins.clear();self._resize_snapshot=None
                 self._free_cursor()
                 if self._swap_snapshot is not None:
                     # Never roll an old-desktop snapshot onto the new desktop.
@@ -728,6 +742,7 @@ class Controller:
                 self._maximized.pop(hwnd, None)
                 self._free_moving.discard(hwnd)
                 self._floating.discard(hwnd)
+                self._leave_cascade(hwnd)
                 self._late_unmanaged.discard(hwnd)
                 self._launch_grace.pop(hwnd, None)
                 self._parked.discard(hwnd)
@@ -1221,6 +1236,8 @@ class Controller:
                 # drop target, no snapping, and its reserved tile is kept.
                 if not self._is_tiled(hwnd):
                     self._free_moving.add(hwnd)
+                    if self._in_cascade(hwnd):
+                        self._free_origins[hwnd] = event.get("rect") or getattr(self.backend, "window_rect", lambda h: None)(hwnd)
                     return
                 self._interacting.add(hwnd)
                 self._interaction_started[hwnd]=time.monotonic()
@@ -1291,6 +1308,11 @@ class Controller:
                 if hwnd in self._free_moving:
                     # One rescan at release: display and size of the moved window.
                     self._free_moving.discard(hwnd)
+                    origin = self._free_origins.pop(hwnd, None)
+                    # Moved or resized by hand: its place is the user's now. A
+                    # click on its title bar moves nothing and keeps it.
+                    if origin is not None and getattr(self.backend, "window_rect", lambda h: None)(hwnd) != origin:
+                        self._leave_cascade(hwnd)
                     self.refresh(auto=True)
                     return
                 if hwnd not in self._interacting:
@@ -1409,6 +1431,192 @@ class Controller:
         if window and hwnd not in self._originals:
             self._originals[hwnd] = (window.ref, self.backend.snapshot(hwnd))
 
+    def _in_cascade(self, hwnd):
+        return any(hwnd in members for members in self._cascade.values())
+
+    def _leave_cascade(self, hwnd):
+        """The others keep their place: the cascade closes up only when the
+        next window joins it."""
+        self._free_origins.pop(hwnd, None)
+        self._cascade_given.pop(hwnd, None)
+        self._drop_member(hwnd)
+
+    def _drop_member(self, hwnd):
+        for key, members in list(self._cascade.items()):
+            if hwnd in members:
+                members.remove(hwnd)
+                if not members:
+                    del self._cascade[key]
+
+    def _floats(self, hwnd):
+        window = self._window(hwnd)
+        return bool(window) and (hwnd in self._floating or self._ruled_out(window))
+
+    def _prune_cascade(self):
+        """Windows that are tiled again (an undo) are no longer members."""
+        for hwnd in [h for members in self._cascade.values() for h in members] + list(self._cascade_given):
+            if not self._floats(hwnd):
+                self._leave_cascade(hwnd)
+
+    def _still_member(self, hwnd, key, area):
+        """Whether a member is still where SmartGrid put it. Read live: a move
+        without a move loop (Win+Shift+Arrow, a snap, the application itself)
+        only tells its new location, and the state held may be out of date."""
+        window, given = self._window(hwnd), self._cascade_given.get(hwnd)
+        if not window or not given or not self.backend.alive(hwnd) or not self._floats(hwnd):
+            self._leave_cascade(hwnd)
+            return False
+        if (getattr(self.backend, "is_maximized", lambda h: False)(hwnd)
+                or getattr(self.backend, "is_minimized", lambda h: False)(hwnd)):
+            # Out of the cascade, but it comes back where it was given: that
+            # place stays taken (see _taken_places).
+            self._drop_member(hwnd)
+            return False
+        live = getattr(self.backend, "window_rect", lambda h: None)(hwnd)
+        if (window.display_id != key[1] or live is None or not self._close(live, given[1])
+                or not area.contains(live.x + live.width // 2, live.y + live.height // 2)):
+            self._leave_cascade(hwnd)
+            return False
+        return True
+
+    def _taken_places(self, key, members):
+        """Where the floating windows of a display that are not in its
+        cascade stand, or will stand again once restored."""
+        minimized = getattr(self.backend, "is_minimized", lambda h: False)
+        maximized = getattr(self.backend, "is_maximized", lambda h: False)
+        taken = []
+        for window in self.windows:
+            hwnd = window.ref.hwnd
+            if hwnd in members or window.display_id != key[1] or not self._floats(hwnd) or not self.backend.alive(hwnd):
+                continue
+            if minimized(hwnd) or maximized(hwnd):
+                given = self._cascade_given.get(hwnd)
+                rect = given[1] if given else None
+            else:
+                rect = getattr(self.backend, "window_rect", lambda h: None)(hwnd)
+            if rect:
+                taken.append(rect)
+        return taken
+
+    @staticmethod
+    def _cascade_rects(area, count, minimum=(1, 1), step=CASCADE_STEP):
+        """count rectangles of one size (CASCADE_SHARE of the work area, or the
+        minimum when larger, never more than the area), each a step down and
+        right of the one before, the whole centred on area. A cascade
+        reaching the edge starts again from the top, half a step to the right."""
+        width = min(max(area.width * CASCADE_SHARE[0] // CASCADE_SHARE[1], minimum[0]), area.width)
+        height = min(max(area.height * CASCADE_SHARE[0] // CASCADE_SHARE[1], minimum[1]), area.height)
+        per = min(area.width - width, area.height - height) // step + 1
+        span = (min(count, per) - 1) * step
+        x, y = area.x + (area.width - width - span) // 2, area.y + (area.height - height - span) // 2
+        rects = []
+        for i in range(count):
+            lap, index = divmod(i, per)
+            rects.append(Rect(min(x + index * step + lap * (step // 2), area.right - width),
+                              y + index * step, width, height))
+        return rects
+
+    def _cascade_display(self, window):
+        """The display of a window, one on another Windows desktop included:
+        its display is then known under the current desktop."""
+        base = window.display_id.split("@desktop:", 1)[0]
+        return next((d for d in self.displays if d.id == window.display_id), None) or \
+            next((d for d in self.displays if d.id.split("@desktop:", 1)[0] == base), None)
+
+    def _place_floating(self, hwnds):
+        """Give windows that stop being tiled their place in the cascade of
+        their display: the styles from before tiling come back, the size and
+        the position do not (after a restart they are those of the tile). A
+        window that had no resizable frame keeps its size from before tiling.
+        The members already there move to keep the whole centred; one moved,
+        minimized or maximized meanwhile is no longer a member. Returns the
+        windows that refused."""
+        failures, joining, areas = [], {}, {}
+        for hwnd in hwnds:
+            window = self._window(hwnd)
+            if not window:
+                continue
+            self._leave_cascade(hwnd)
+            display = self._cascade_display(window)
+            if display is None:
+                # Display unknown: back as it was before tiling, at least.
+                saved = self._originals.get(hwnd)
+                if saved and saved[0] == window.ref and not self.backend.restore(hwnd, saved[1]):
+                    failures.append(hwnd)
+                continue
+            scope = window.display_id.split("@desktop:", 1)
+            key = (scope[1] if len(scope) > 1 else self._desktop_id, window.display_id)
+            joining.setdefault(key, []).append(hwnd)
+            areas[key] = (display.work_area, max(1, round(CASCADE_STEP * display.dpi / 96)))
+        minimum = getattr(self.backend, "min_size", None)
+        restore_at = getattr(self.backend, "restore_at", None)
+        fixed_size = getattr(self.backend, "fixed_size", None)
+        unforce = getattr(self.backend, "unforce", None)
+        realign = getattr(self.backend, "realign_surfaces", None)
+        live_rect = getattr(self.backend, "window_rect", lambda h: None)
+        for key, new in joining.items():
+            area, step = areas[key]
+            members = [h for h in list(self._cascade.get(key, [])) if self._still_member(h, key, area)] + new
+            self._cascade[key] = members
+            sizes = [minimum(h) for h in members] if minimum else [(1, 1)]
+            smallest = (max(s[0] for s in sizes), max(s[1] for s in sizes))
+            # Never exactly on a floating window that is not in the cascade:
+            # it would be hidden.
+            taken = self._taken_places(key, members)
+            for extra in range(len(taken) + 1):
+                rects = [r for r in self._cascade_rects(area, len(members) + extra, smallest, step)
+                         if not any(self._close(t, r) or (t.x, t.y) == (r.x, r.y) for t in taken)]
+                if len(rects) >= len(members):
+                    break
+            else:
+                rects = self._cascade_rects(area, len(members), smallest, step)
+            for hwnd, slot in zip(members, rects):
+                window = self._window(hwnd)
+                saved = self._originals.get(hwnd)
+                state = saved[1] if saved and saved[0] == window.ref else None
+                # Without a resizable frame before tiling: its own size.
+                size = fixed_size(hwnd, state) if fixed_size and state else None
+                rect = slot
+                if size:
+                    width, height = min(size[0], area.width), min(size[1], area.height)
+                    rect = Rect(min(slot.x, area.right - width), min(slot.y, area.bottom - height), width, height)
+                if hwnd not in new:
+                    # Asked for that place already, or close enough to it: a
+                    # window that never lands exactly is not placed again.
+                    if rect != self._cascade_given[hwnd][0] and not self._close(live_rect(hwnd), rect):
+                        self._placed_at[hwnd] = time.monotonic()
+                        self.backend.place(hwnd, rect, retries=1)
+                        self._cascade_given[hwnd] = (rect, live_rect(hwnd) or rect)
+                        self._realign(realign, hwnd)
+                    continue
+                # No longer a tile: the slot guard must not take it back.
+                self._tile_rects.pop(hwnd, None)
+                self._guard_fixed.pop(hwnd, None)
+                self._placed_at[hwnd] = time.monotonic()
+                if not (state and restore_at and restore_at(hwnd, state, rect)):
+                    if state and unforce:
+                        unforce(hwnd, state)
+                    if window.state != "normal":
+                        self.backend.show(hwnd)
+                    if not self.backend.place(hwnd, rect, retries=1):
+                        failures.append(hwnd)
+                self._cascade_given[hwnd] = (rect, live_rect(hwnd) or rect)
+                # Off its tile, the beat no longer realigns its surfaces.
+                self._realign(realign, hwnd)
+        if joining:
+            # These moves are SmartGrid's: not a move by the user.
+            self._suppress_events_until = max(self._suppress_events_until, time.monotonic() + .6)
+        return failures
+
+    @staticmethod
+    def _realign(realign, hwnd):
+        if realign is None:
+            return
+        try:
+            realign(hwnd)
+        except Exception:
+            log.exception("Surfaces of %s could not be realigned", hwnd)
+
     def _snapshot(self):
         return {"profiles": deepcopy(self.profiles), "spaces": dict(self.active_spaces),
                 "parked": set(self._parked), "manual": set(self._manual_minimized),
@@ -1426,6 +1634,7 @@ class Controller:
         self._manual_minimized = set(snapshot["manual"])
         self._hidden_by_template = set(snapshot["hidden"])
         self._floating = set(snapshot["floating"])
+        self._prune_cascade()
         self._cancel_pending()
         self._pending = deepcopy(snapshot["pending"])
         restored={(p["app_id"],p["created"]) for p in self._pending.values()}
@@ -1875,6 +2084,7 @@ class Controller:
                 continue
             self._capture(hwnd)
             self._floating.discard(hwnd)
+            self._leave_cascade(hwnd)
             self._parked.discard(hwnd)
             self._hidden_by_template.discard(hwnd)
             if hide_surplus:
@@ -2150,11 +2360,18 @@ class Controller:
                 removed = {a.window_id for a in old.assignments if a and a.window_id} - {a.window_id for a in profile.assignments if a and a.window_id}
                 self.profiles[key] = profile
                 other_memberships = {a.window_id for k, p in self.profiles.items() if k != key for a in p.assignments if a and a.window_id}
+                leaving = []
                 for hwnd in removed - other_memberships:
+                    window = self._window(hwnd)
+                    on_tile = hwnd in self._tile_rects and hwnd not in self._floating and window and window.state == "normal"
                     self._floating.add(hwnd)
                     self._parked.discard(hwnd)
                     if self.backend.alive(hwnd):
                         self.backend.show(hwnd)
+                        if on_tile:
+                            leaving.append(hwnd)
+                # Left on its tile it would lie under the windows placed next.
+                self._place_floating(leaving)
                 if profile.space == self.active_spaces.get(profile.display_id, 0):
                     try:
                         result = self._apply_profile(profile, launch_missing=True, explicit=True, waiting=waiting)
@@ -2604,20 +2821,14 @@ class Controller:
             self.history.push(self._snapshot())
             if hwnd in self._floating:
                 self._floating.remove(hwnd)
+                self._leave_cascade(hwnd)
                 self._reflow_all(include_new=True)
             else:
                 self._capture(hwnd)
                 self._floating.add(hwnd)
                 self.backend.border(hwnd, None)
-                state = self._originals.get(hwnd)
-                if state:
-                    # Its size from before tiling, centred on its display.
-                    centered = getattr(self.backend, "restore_centered", None)
-                    display = next((d for d in self.displays if d.id == window.display_id), None)
-                    if centered and display:
-                        centered(hwnd, state[1], display.work_area)
-                    else:
-                        self.backend.restore(hwnd, state[1])
+                # Its styles from before tiling, in the cascade of its display.
+                self._place_floating([hwnd])
                 self._reflow_all(include_new=False)
             self._notify()
 
@@ -3492,11 +3703,25 @@ class Controller:
             settings = Settings.from_dict(asdict(settings))
             newly_excluded=(set(settings.excluded_apps)-set(settings.included_apps))-(set(self.settings.excluded_apps)-set(self.settings.included_apps))
             restore_failures=[]
+            leaving=[]
             for window in self.windows:
                 if window.app_id in newly_excluded:
                     saved=self._originals.get(window.ref.hwnd)
-                    if saved and saved[0]==window.ref and not self.backend.restore(window.ref.hwnd,self._original_kept_out_of_sight(window,saved[1])):
-                        restore_failures.append(window.ref.hwnd)
+                    if not saved or saved[0]!=window.ref or window.ref.hwnd in self._floating:
+                        # Never tiled, or floating already: left where it is.
+                        continue
+                    kept=self._original_kept_out_of_sight(window,saved[1])
+                    if (kept is not saved[1] or window.state in ('maximized','fullscreen')
+                            or getattr(self.backend,'is_maximized',lambda h: False)(window.ref.hwnd)):
+                        # Out of sight: its styles come back, it is not shown.
+                        # Maximized or fullscreen: back as before tiling, not
+                        # shrunk into the cascade.
+                        if not self.backend.restore(window.ref.hwnd,kept):
+                            restore_failures.append(window.ref.hwnd)
+                    else:
+                        leaving.append(window.ref.hwnd)
+            # Shown: off their tile, into the cascade of their display.
+            restore_failures+=self._place_floating(leaving)
             if settings.master_ratio!=self.settings.master_ratio:
                 for profile in self.profiles.values():
                     profile.ratio=settings.master_ratio

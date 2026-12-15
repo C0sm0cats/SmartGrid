@@ -148,14 +148,18 @@ class ControllerReviewTests(unittest.TestCase):
         controller,backend=self.make([record(1),record(2,'other')])
         original=backend.windows[1].rect
         controller.start()
+        tile=backend.windows[1].rect
         controller.update_settings(replace(controller.settings,excluded_apps=['app']))
-        self.assertEqual(backend.windows[1].rect,original)
+        # Off its tile, into the cascade of its display (not its old place).
+        self.assertNotIn(backend.windows[1].rect,(tile,original))
+        self.assertTrue(controller._in_cascade(1))
         self.assertTrue(controller._window(1).floating)
         self.assertFalse(controller._eligible(controller._window(1)))
         controller.update_settings(replace(controller.settings,excluded_apps=[]))
         controller.arrange()
         self.assertTrue(controller._eligible(controller._window(1)))
-        self.assertNotEqual(backend.windows[1].rect,original)
+        self.assertEqual(backend.windows[1].rect,tile)
+        self.assertFalse(controller._in_cascade(1))
 
 
     def test_hidden_system_lifecycle_does_not_retile_application_windows(self):
@@ -3433,16 +3437,379 @@ class SmoothDragTests(unittest.TestCase):
 
 
 class FloatCenteringTests(unittest.TestCase):
-    def test_a_window_made_floating_keeps_its_size_and_is_centred(self):
+    """Windows that stop being tiled join one centred cascade per display."""
+    AREA=Rect(0,0,1920,1080)
+
+    def make(self,directory,count=4,displays=None,windows=None):
+        displays=displays or [Display('d1','D',self.AREA,primary=True)]
+        backend=FakeBackend(displays,windows or [record(h,f'app{h}') for h in range(1,count+1)],[])
+        controller=Controller(backend,Repository(directory));controller.start()
+        return controller,backend
+
+    def move(self,controller,backend,hwnd,rect=None):
+        controller._handle_event({'type':'move_start','hwnd':hwnd})
+        if rect:
+            backend.windows[hwnd]=replace(backend.windows[hwnd],rect=rect)
+            controller._handle_event({'type':'location','hwnd':hwnd})
+        controller._handle_event({'type':'move_end','hwnd':hwnd})
+
+    def test_a_window_made_floating_takes_its_share_of_the_work_area_centred(self):
         with tempfile.TemporaryDirectory() as directory:
-            display=Display('d1','D',Rect(0,0,1920,1080),primary=True)
-            backend=FakeBackend([display],[record(1),record(2)],[])
-            size=backend.windows[2].rect
-            controller=Controller(backend,Repository(directory));controller.start()
+            controller,backend=self.make(directory,2)
+            controller.toggle_float(2)
+            self.assertEqual(backend.windows[2].rect,Rect(384,216,1152,648))
+
+    def test_two_floating_windows_cascade_around_the_centre(self):
+        with tempfile.TemporaryDirectory() as directory:
+            controller,backend=self.make(directory)
+            controller.toggle_float(2);controller.toggle_float(3)
+            first,second=backend.windows[2].rect,backend.windows[3].rect
+            self.assertEqual((first.width,first.height),(1152,648))
+            self.assertEqual((second.width,second.height),(1152,648))
+            self.assertEqual((second.x-first.x,second.y-first.y),(40,40))
+            self.assertEqual(((first.x+second.right)//2,(first.y+second.bottom)//2),(960,540))
+            self.assertEqual(controller._cascade,{(None,'d1'):[2,3]})
+
+    def test_the_largest_minimum_size_of_the_group_is_the_size_of_all(self):
+        with tempfile.TemporaryDirectory() as directory:
+            controller,backend=self.make(directory)
+            controller.toggle_float(2)
+            backend.minimums[3]=(1400,500)
+            controller.toggle_float(3)
+            for hwnd in (2,3):
+                rect=backend.windows[hwnd].rect
+                self.assertEqual((rect.width,rect.height),(1400,648))
+            # Never larger than the work area.
+            backend.minimums[4]=(3000,2000)
+            controller.toggle_float(4)
+            self.assertEqual({backend.windows[h].rect for h in (2,3,4)},{self.AREA})
+
+    def test_a_cascade_reaching_the_edge_starts_again_inside_the_work_area(self):
+        rects=Controller._cascade_rects(self.AREA,14)
+        self.assertEqual(len(set(rects)),14)
+        self.assertEqual((rects[11].x-rects[0].x,rects[11].y),(20,rects[0].y))
+        for rect in rects:
+            self.assertTrue(rect.x>=0 and rect.y>=0 and rect.right<=1920 and rect.bottom<=1080)
+
+    def test_floating_after_a_restart_does_not_keep_the_size_of_the_tile(self):
+        with tempfile.TemporaryDirectory() as directory:
+            controller,backend=self.make(directory,2)
+            tile=backend.windows[2].rect
+            resumed=Controller(backend,Repository(directory));resumed.start()
+            self.assertEqual(backend.windows[2].rect,tile)
+            resumed.toggle_float(2)
+            self.assertEqual(backend.windows[2].rect,Rect(384,216,1152,648))
+
+    def test_an_application_excluded_after_a_restart_leaves_its_tile_for_the_cascade(self):
+        with tempfile.TemporaryDirectory() as directory:
+            controller,backend=self.make(directory,3)
+            resumed=Controller(backend,Repository(directory));resumed.start()
+            tile=backend.windows[2].rect
+            resumed.toggle_float(3)
+            resumed.update_settings(replace(resumed.settings,excluded_apps=['app2']))
+            rect=backend.windows[2].rect
+            self.assertNotEqual(rect,tile)
+            self.assertEqual(resumed._cascade,{(None,'d1'):[3,2]})
+            self.assertEqual((rect.x-backend.windows[3].rect.x,rect.y-backend.windows[3].rect.y),(40,40))
+            self.assertEqual((rect.width,rect.height),(1152,648))
+            self.assertEqual([a.window_id if a else None for a in resumed.profile('d1',0).assignments if a and a.window_id],[1])
+            # Not taken back by the slot guard.
+            resumed._guard_slots()
+            self.assertEqual(backend.windows[2].rect,rect)
+
+    def test_a_floating_window_moved_by_hand_leaves_the_cascade(self):
+        with tempfile.TemporaryDirectory() as directory:
+            controller,backend=self.make(directory)
+            controller.toggle_float(2)
+            # A click on its title bar moves nothing: it stays.
+            self.move(controller,backend,2)
+            self.assertEqual(controller._cascade,{(None,'d1'):[2]})
+            self.move(controller,backend,2,Rect(100,100,500,300))
+            self.assertEqual(controller._cascade,{})
+            controller.toggle_float(3)
+            self.assertEqual(backend.windows[3].rect,Rect(384,216,1152,648))
+            self.assertEqual(backend.windows[2].rect,Rect(100,100,500,300))
+
+    def test_a_floating_window_resized_by_hand_leaves_the_cascade(self):
+        with tempfile.TemporaryDirectory() as directory:
+            controller,backend=self.make(directory)
             controller.toggle_float(2)
             rect=backend.windows[2].rect
-            self.assertEqual((rect.width,rect.height),(size.width,size.height))
-            self.assertEqual((rect.x+rect.width//2,rect.y+rect.height//2),(960,540))
+            controller._handle_event({'type':'resize_start','hwnd':2})
+            backend.windows[2]=replace(backend.windows[2],rect=Rect(rect.x,rect.y,rect.width-200,rect.height))
+            controller._handle_event({'type':'resize_end','hwnd':2})
+            self.assertEqual(controller._cascade,{})
+
+    def test_placing_the_cascade_is_not_a_move_by_the_user(self):
+        with tempfile.TemporaryDirectory() as directory:
+            controller,backend=self.make(directory)
+            controller.toggle_float(2);controller.toggle_float(3)
+            # The location events of the placement, once handled.
+            for hwnd in (2,3): controller._handle_event({'type':'location','hwnd':hwnd})
+            self.assertEqual(controller._cascade,{(None,'d1'):[2,3]})
+            self.assertFalse(controller._interacting);self.assertFalse(controller._free_moving)
+            self.assertGreater(controller._suppress_events_until,time.monotonic())
+
+    def test_each_display_has_its_own_cascade(self):
+        with tempfile.TemporaryDirectory() as directory:
+            displays=[Display('d1','D1',self.AREA,primary=True),Display('d2','D2',Rect(1920,0,1280,1024))]
+            windows=[record(h,f'app{h}') for h in (1,2,3)]+[replace(record(h,f'app{h}','d2'),rect=Rect(2000+h,50,640,480)) for h in (4,5,6)]
+            controller,backend=self.make(directory,displays=displays,windows=windows)
+            controller.toggle_float(2);controller.toggle_float(5);controller.toggle_float(6)
+            self.assertEqual(controller._cascade,{(None,'d1'):[2],(None,'d2'):[5,6]})
+            self.assertEqual(backend.windows[2].rect,Rect(384,216,1152,648))
+            first,second=backend.windows[5].rect,backend.windows[6].rect
+            self.assertEqual((first.width,first.height,second.width,second.height),(768,614,768,614))
+            self.assertEqual((second.x-first.x,second.y-first.y),(40,40))
+            self.assertEqual(((first.x+second.right)//2,(first.y+second.bottom)//2),(1920+640,512))
+
+    def test_a_window_tiled_again_leaves_the_cascade(self):
+        with tempfile.TemporaryDirectory() as directory:
+            controller,backend=self.make(directory)
+            controller.toggle_float(2);controller.toggle_float(3)
+            kept=backend.windows[3].rect
+            controller.toggle_float(2)
+            self.assertEqual(controller._cascade,{(None,'d1'):[3]})
+            self.assertIn(2,[a.window_id for a in controller.profile('d1',0).assignments if a])
+            # The one left is not moved; the next closes the cascade up.
+            self.assertEqual(backend.windows[3].rect,kept)
+            controller.toggle_float(4)
+            self.assertEqual((backend.windows[4].rect.x-backend.windows[3].rect.x,backend.windows[3].rect.x),(40,364))
+
+    def test_a_closed_window_leaves_the_cascade(self):
+        with tempfile.TemporaryDirectory() as directory:
+            controller,backend=self.make(directory)
+            controller.toggle_float(2)
+            del backend.windows[2];controller.refresh()
+            self.assertEqual(controller._cascade,{})
+
+    def test_the_styles_from_before_tiling_come_back_with_the_cascade(self):
+        with tempfile.TemporaryDirectory() as directory:
+            controller,backend=self.make(directory,2)
+            backend.force_resizable(2)
+            controller.toggle_float(2)
+            self.assertEqual(backend.styles[2],0)
+
+    def test_a_window_without_a_resizable_frame_keeps_its_size(self):
+        with tempfile.TemporaryDirectory() as directory:
+            controller,backend=self.make(directory)
+            original=controller._originals[2][1]['rect']
+            backend.force_resizable(2)
+            controller.toggle_float(2)
+            rect=backend.windows[2].rect
+            # Its size from before tiling, at the place of the cascade.
+            self.assertEqual((rect.x,rect.y,rect.width,rect.height),(384,216,original[2],original[3]))
+            # Moved with the cascade, never resized.
+            controller.toggle_float(3)
+            rect,other=backend.windows[2].rect,backend.windows[3].rect
+            self.assertEqual((rect.width,rect.height),(original[2],original[3]))
+            self.assertEqual((other.x-rect.x,other.y-rect.y,other.width,other.height),(40,40,1152,648))
+            self.assertEqual(controller._cascade,{(None,'d1'):[2,3]})
+
+    def test_a_member_moved_without_a_move_loop_leaves_the_cascade(self):
+        with tempfile.TemporaryDirectory() as directory:
+            controller,backend=self.make(directory)
+            controller.toggle_float(2)
+            # A snap (Win+Arrow): only its new location is told.
+            snapped=Rect(0,0,960,1080)
+            backend.windows[2]=replace(backend.windows[2],rect=snapped)
+            controller._handle_event({'type':'location','hwnd':2})
+            controller.toggle_float(3)
+            self.assertEqual(backend.windows[2].rect,snapped)
+            self.assertEqual(controller._cascade,{(None,'d1'):[3]})
+            self.assertEqual(backend.windows[3].rect,Rect(384,216,1152,648))
+
+    def test_a_member_moved_to_another_display_leaves_the_cascade(self):
+        with tempfile.TemporaryDirectory() as directory:
+            displays=[Display('d1','D1',self.AREA,primary=True),Display('d2','D2',Rect(1920,0,1280,1024))]
+            controller,backend=self.make(directory,displays=displays)
+            controller.toggle_float(2)
+            # Win+Shift+Arrow: same size, the other display, no move loop.
+            moved=replace(backend.windows[2].rect,x=1920+64)
+            backend.windows[2]=replace(backend.windows[2],rect=moved,display_id='d2')
+            controller.refresh()
+            controller.toggle_float(3)
+            self.assertEqual(backend.windows[2].rect,moved)
+            self.assertEqual(backend.windows[2].display_id,'d2')
+            self.assertEqual(controller._cascade,{(None,'d1'):[3]})
+
+    def test_a_member_maximized_meanwhile_is_left_maximized(self):
+        with tempfile.TemporaryDirectory() as directory:
+            controller,backend=self.make(directory)
+            controller.toggle_float(2)
+            # The state held is out of date: no rescan since.
+            backend.windows[2]=replace(backend.windows[2],state='maximized')
+            controller.toggle_float(3)
+            self.assertEqual(backend.windows[2].state,'maximized')
+            self.assertEqual(controller._cascade,{(None,'d1'):[3]})
+
+    def test_undo_takes_a_window_tiled_again_out_of_the_cascade(self):
+        with tempfile.TemporaryDirectory() as directory:
+            controller,backend=self.make(directory)
+            controller.toggle_float(3)
+            tile=backend.windows[2].rect
+            controller.toggle_float(2)
+            controller.undo()
+            self.assertNotIn(2,controller._floating)
+            self.assertEqual(controller._cascade,{(None,'d1'):[3]})
+            self.assertNotIn(2,controller._cascade_given)
+            self.assertEqual(backend.windows[2].rect,tile)
+            # The next one does not take the window tiled again off its tile.
+            controller.toggle_float(4)
+            self.assertIn(2,controller._tile_rects)
+            self.assertEqual(backend.windows[2].rect,controller._tile_rects[2][1])
+            self.assertFalse(controller._in_cascade(2))
+            # 3, put back by the undo where it floated alone, is not covered.
+            self.assertNotEqual((backend.windows[4].rect.x,backend.windows[4].rect.y),(backend.windows[3].rect.x,backend.windows[3].rect.y))
+
+    def test_a_window_floating_again_by_undo_is_not_stacked_on(self):
+        with tempfile.TemporaryDirectory() as directory:
+            controller,backend=self.make(directory)
+            controller.toggle_float(2)
+            alone=backend.windows[2].rect
+            controller.toggle_float(2)
+            controller.undo()
+            self.assertEqual(backend.windows[2].rect,alone)
+            self.assertEqual(controller._cascade,{})
+            controller.toggle_float(3)
+            rect=backend.windows[3].rect
+            self.assertNotEqual((rect.x,rect.y),(alone.x,alone.y))
+            self.assertEqual(backend.windows[2].rect,alone)
+
+    def test_a_minimized_member_is_not_stacked_on(self):
+        with tempfile.TemporaryDirectory() as directory:
+            controller,backend=self.make(directory)
+            controller.toggle_float(2);controller.toggle_float(3)
+            kept=backend.windows[2].rect
+            backend.minimize(2)
+            before=len(backend.operations)
+            controller.toggle_float(4)
+            # Left minimized, out of the cascade; its place stays its own.
+            self.assertEqual(backend.windows[2].state,'minimized')
+            self.assertFalse([o for o in backend.operations[before:] if o[1]==2])
+            self.assertEqual(controller._cascade,{(None,'d1'):[3,4]})
+            backend.show(2)
+            self.assertEqual(backend.windows[2].rect,kept)
+            for hwnd in (3,4):
+                rect=backend.windows[hwnd].rect
+                self.assertNotEqual((rect.x,rect.y),(kept.x,kept.y))
+            self.assertEqual((backend.windows[4].rect.x-backend.windows[3].rect.x),40)
+
+    def test_an_excluded_window_on_another_desktop_is_still_restored(self):
+        with tempfile.TemporaryDirectory() as directory:
+            displays=[Display('d1@desktop:first','D',self.AREA,primary=True)]
+            windows=[record(h,f'app{h}','d1@desktop:first') for h in (1,2,3)]
+            controller,backend=self.make(directory,displays=displays,windows=windows)
+            tile=backend.windows[2].rect
+            backend.force_resizable(3)
+            # The user is now on another desktop: 2 and 3 stayed on the first.
+            backend.displays=[Display('d1@desktop:second','D',self.AREA,primary=True)]
+            backend.windows[1]=replace(backend.windows[1],display_id='d1@desktop:second')
+            controller.refresh()
+            before=len(backend.operations)
+            controller.update_settings(replace(controller.settings,excluded_apps=['app2','app3']))
+            self.assertIn(('restore',2),backend.operations[before:])
+            self.assertEqual(backend.windows[2].rect,Rect(364,196,1152,648))
+            self.assertNotEqual(backend.windows[2].rect,tile)
+            self.assertEqual(backend.styles[3],0)
+            self.assertEqual(controller._cascade,{('first','d1@desktop:first'):[2,3]})
+
+    def test_a_window_on_an_unknown_display_gets_its_state_from_before_tiling(self):
+        with tempfile.TemporaryDirectory() as directory:
+            controller,backend=self.make(directory,3)
+            original=Rect(*controller._originals[2][1]['rect'])
+            backend.windows[2]=replace(backend.windows[2],display_id='gone')
+            controller.refresh()
+            controller.update_settings(replace(controller.settings,excluded_apps=['app2']))
+            self.assertEqual(backend.windows[2].rect,original)
+            self.assertEqual(controller._cascade,{})
+            # Refused: reported.
+            backend.windows[3]=replace(backend.windows[3],display_id='gone')
+            controller.refresh();backend.failures.add(3)
+            self.assertEqual(controller._place_floating([3]),[3])
+
+    def test_a_member_that_never_lands_exactly_is_not_placed_again(self):
+        with tempfile.TemporaryDirectory() as directory:
+            controller,backend=self.make(directory)
+            # 2 snaps to the size of its cells, like a terminal.
+            def snap(result=None):
+                rect=backend.windows[2].rect
+                backend.windows[2]=replace(backend.windows[2],rect=replace(rect,width=rect.width-rect.width%7))
+                return result
+            restore_at,place_result=backend.restore_at,backend.place_result
+            backend.restore_at=lambda *a: snap(restore_at(*a))
+            backend.place_result=lambda *a,**k: snap(place_result(*a,**k))
+            controller.toggle_float(2);controller.toggle_float(3)
+            landed=backend.windows[2].rect
+            self.assertNotEqual(landed.width,1152)
+            self.move(controller,backend,3,Rect(10,10,500,300))
+            before=len(backend.operations)
+            # Two members as before: 2 is asked for the same place.
+            controller.toggle_float(4)
+            self.assertEqual(controller._cascade,{(None,'d1'):[2,4]})
+            self.assertFalse([o for o in backend.operations[before:] if o[1]==2])
+            self.assertEqual(backend.windows[2].rect,landed)
+
+    def test_a_member_a_pixel_off_stays_in_the_cascade(self):
+        with tempfile.TemporaryDirectory() as directory:
+            controller,backend=self.make(directory)
+            controller.toggle_float(2)
+            rect=backend.windows[2].rect
+            backend.windows[2]=replace(backend.windows[2],rect=replace(rect,x=rect.x+1,height=rect.height-2))
+            controller.toggle_float(3)
+            self.assertEqual(controller._cascade,{(None,'d1'):[2,3]})
+            self.assertEqual(backend.windows[3].rect.x-backend.windows[2].rect.x,40)
+
+    def test_the_surfaces_are_realigned_after_a_cascade_placement(self):
+        with tempfile.TemporaryDirectory() as directory:
+            controller,backend=self.make(directory)
+            backend.realigned.clear()
+            controller.toggle_float(2)
+            self.assertEqual(backend.realigned,[2])
+            # The member moved to keep the cascade centred, and the new one.
+            controller.toggle_float(3)
+            self.assertEqual(backend.realigned,[2,2,3])
+            # Off their tile, the beat no longer covers them.
+            backend.realigned.clear();controller._last_realign=0.0
+            controller._realign_surfaces()
+            self.assertEqual(set(backend.realigned),{1,4})
+
+    def test_the_step_of_the_cascade_follows_the_scale_of_the_display(self):
+        with tempfile.TemporaryDirectory() as directory:
+            controller,backend=self.make(directory,displays=[Display('d1','D',self.AREA,144,True)])
+            controller.toggle_float(2);controller.toggle_float(3)
+            first,second=backend.windows[2].rect,backend.windows[3].rect
+            self.assertEqual((second.x-first.x,second.y-first.y),(60,60))
+
+    def test_a_maximized_window_excluded_is_not_shrunk_into_the_cascade(self):
+        with tempfile.TemporaryDirectory() as directory:
+            controller,backend=self.make(directory,3)
+            backend.maximize(2)
+            controller.update_settings(replace(controller.settings,excluded_apps=['app2']))
+            self.assertEqual(controller._cascade,{})
+            self.assertEqual(backend.windows[2].rect,Rect(*controller._originals[2][1]['rect']))
+
+    def test_a_desktop_switch_forgets_the_moves_under_way(self):
+        with tempfile.TemporaryDirectory() as directory:
+            controller,backend=self.make(directory)
+            controller.toggle_float(2)
+            controller._handle_event({'type':'move_start','hwnd':2})
+            self.assertIn(2,controller._free_origins)
+            backend.desktop_id='second';controller.refresh()
+            self.assertFalse(controller._free_moving);self.assertFalse(controller._free_origins)
+
+    def test_a_window_taken_out_of_a_draft_leaves_its_tile_for_the_cascade(self):
+        with tempfile.TemporaryDirectory() as directory:
+            controller,backend=self.make(directory,3)
+            tile=backend.windows[3].rect
+            profile=deepcopy(controller.profile('d1',0))
+            index=next(i for i,a in enumerate(profile.assignments) if a and a.window_id==3)
+            profile.assignments[index]=None
+            controller.set_draft_profile('d1',0,profile)
+            controller.apply_drafts()
+            self.assertIn(3,controller._floating)
+            self.assertNotEqual(backend.windows[3].rect,tile)
+            self.assertEqual(controller._cascade,{(None,'d1'):[3]})
 
 
 class FloatingMoveTests(unittest.TestCase):

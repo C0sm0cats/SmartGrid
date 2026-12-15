@@ -405,22 +405,32 @@ class WindowsBackend:
                 'placement': {'flags': placement.flags, 'showCmd': placement.showCmd, 'min': [placement.ptMinPosition.x, placement.ptMinPosition.y], 'max': [placement.ptMaxPosition.x, placement.ptMaxPosition.y], 'normal': [placement.rcNormalPosition.left, placement.rcNormalPosition.top, placement.rcNormalPosition.right, placement.rcNormalPosition.bottom]},
                 'style': self.api.GetWindowLong(hwnd, -16), 'exstyle': self.api.GetWindowLong(hwnd, -20), 'border_color': self._attribute(hwnd, 34, 0xffffffff)}
 
-    def restore_centered(self, hwnd, snapshot, area):
-        """Restore a window as it was before tiling (styles, normal size), but
-        centred on area and not maximized. Used when a tiled window floats."""
+    def fixed_size(self, hwnd, snapshot):
+        """The size (visible frame) a window had before tiling when it had no
+        resizable frame (WS_THICKFRAME) then, None otherwise: such a window
+        is given its place, not a size it could not leave again."""
+        placement = snapshot.get('placement') or {}
+        if not placement or snapshot.get('style', 0x00040000) & 0x00040000:
+            return None
+        l, t, r, b = placement['normal']
+        _, _, w, h = snapshot['rect'] if snapshot.get('rect') and placement.get('showCmd') == 1 else (l, t, r - l, b - t)
+        return (w, h) if w > 0 and h > 0 else None
+
+    def restore_at(self, hwnd, snapshot, rect):
+        """Restore the styles a window had before tiling, shown normal (not
+        maximized) with its visible frame on rect. Used when a tiled window
+        floats: its place comes from the cascade, not from the snapshot."""
         placement = snapshot.get('placement') or {}
         if not placement:
-            return self.restore(hwnd, snapshot)
+            return False
         l, t, r, b = placement['normal']
         # The visible frame (DWM bounds) when the window was normal; otherwise
         # its normal rectangle, which also includes the invisible resize border.
         x, y, w, h = snapshot['rect'] if snapshot.get('rect') and placement.get('showCmd') == 1 else (l, t, r - l, b - t)
-        nw, nh = min(w, area.width * 9 // 10), min(h, area.height * 9 // 10)
-        nx, ny = area.x + (area.width - nw) // 2, area.y + (area.height - nh) // 2
-        # rcNormalPosition uses workspace coordinates: move and shrink it by the
+        # rcNormalPosition uses workspace coordinates: move and resize it by the
         # same amounts as the visible frame, whatever the coordinate origin.
-        normal = [l + nx - x, t + ny - y, r + (nx + nw) - (x + w), b + (ny + nh) - (y + h)]
-        return self.restore(hwnd, {**snapshot, 'rect': [nx, ny, nw, nh],
+        normal = [l + rect.x - x, t + rect.y - y, r + rect.right - (x + w), b + rect.bottom - (y + h)]
+        return self.restore(hwnd, {**snapshot, 'rect': [rect.x, rect.y, rect.width, rect.height],
                                    'placement': {**placement, 'normal': normal, 'showCmd': 1}})
 
     @physical
