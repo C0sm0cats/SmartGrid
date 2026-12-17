@@ -2577,6 +2577,46 @@ class WindowApplicationTests(unittest.TestCase):
             controller.restore_profile(SpaceProfile('d1',0,assignments=[Assignment('closed',None,True)]))
             self.assertEqual(backend.launches,['closed'])
 
+    def test_pinned_portable_executable_is_looked_for_when_restored(self):
+        """A portable app pinned before a restart: in no catalogue, not running,
+        its file found when the layout is applied, then launched."""
+        with tempfile.TemporaryDirectory() as directory:
+            display=Display('d1','D',Rect(0,0,1920,1080),primary=True)
+            backend=FakeBackend([display],[record(1,'open')],[])
+            backend.auto_launch=False
+            portable='exe:c:\\tools\\code.exe'
+            looked=[]
+            def resolve(app_id):
+                looked.append((app_id,controller._lock._is_owned()))
+                backend.apps[app_id]=ApplicationRef(app_id,'code',app_id[4:])
+                return backend.apps[app_id]
+            backend.resolve_application=resolve
+            controller=Controller(backend,Repository(directory))
+            controller.start()
+            result=controller.restore_profile(SpaceProfile('d1',0,assignments=[Assignment(portable,None,True)]))
+            # Looked for before the lock is taken: a dead share never holds the scans.
+            self.assertEqual((looked[0],backend.launches),((portable,False),[portable]))
+            self.assertIn(portable,[a.id for a in controller.apps])
+            self.assertNotIn(portable,getattr(result,'unavailable',[]))
+
+    def test_unavailable_portable_card_click_looks_again_outside_the_lock(self):
+        with tempfile.TemporaryDirectory() as directory:
+            display=Display('d1','D',Rect(0,0,1920,1080),primary=True)
+            backend=FakeBackend([display],[record(1,'open')],[])
+            backend.auto_launch=False
+            portable='exe:e:\\usb\\tool.exe'
+            looked=[]
+            def resolve(app_id):
+                looked.append(controller._lock._is_owned())
+                backend.apps[app_id]=ApplicationRef(app_id,'tool',app_id[4:])
+                return backend.apps[app_id]
+            backend.resolve_application=resolve
+            controller=Controller(backend,Repository(directory))
+            controller.start()
+            controller.profile('d1',0).assignments=[Assignment(portable,None,True)]
+            controller.activate_reserved('d1',0,0)
+            self.assertEqual((looked[0],backend.launches),(False,[portable]))
+
 
 class SwapArrowTests(unittest.TestCase):
     def arrows(self, count, focused, preset='auto', tiles=()):

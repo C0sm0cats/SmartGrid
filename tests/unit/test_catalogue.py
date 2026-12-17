@@ -30,6 +30,50 @@ class CatalogueTests(unittest.TestCase):
         self.assertEqual(apps['Terminal'].id, 'aumid:microsoft.windowsterminal_8wekyb3d8bbwe!app')
         self.assertTrue(all(app.installed for app in apps.values()))
 
+    def test_pinned_portable_executable_resolves_from_its_file(self):
+        """A portable app in no Start menu, not running since a restart, stays launchable."""
+        result = catalogue.AppCatalogue(api=None, cache_dir='unused')
+        described = []
+        result._request_description = lambda *args: described.append(args)
+        path = r'c:\tools\vscode\code.exe'
+        with patch.object(catalogue.os.path, 'isfile', side_effect=lambda p: p == path) as isfile:
+            app = result.application('exe:' + path)
+            self.assertEqual((app.id, app.name, app.executable, app.installed), ('exe:' + path, 'code', path, False))
+            self.assertIs(result.application('exe:' + path), app)
+            self.assertEqual(described, [('exe:' + path, 0, path, '')])
+            # A missing file is not looked for at every scan...
+            self.assertIsNone(result.application(r'exe:c:\gone\app.exe'))
+            self.assertIsNone(result.application(r'exe:c:\gone\app.exe'))
+            self.assertEqual(isfile.call_count, 2)
+            # ...but by an action (a drive plugged back in), unless just looked for.
+            self.assertIsNone(result.resolve(r'exe:c:\gone\app.exe'))
+            self.assertEqual(isfile.call_count, 2)
+            result._missing[r'exe:c:\gone\app.exe'] -= 3
+            self.assertIsNone(result.resolve(r'exe:c:\gone\app.exe'))
+            self.assertEqual(isfile.call_count, 3)
+            self.assertIsNone(result.application(r'exe:c:\tools\notes.txt'))
+
+    def test_scan_never_looks_for_a_pinned_file_itself(self):
+        """Background mode: the file (maybe on a dead share) is looked for on the worker."""
+        result = catalogue.AppCatalogue(api=SimpleNamespace(CoInitializeEx=lambda *a: -1), cache_dir='unused', background=True)
+        result._describe = lambda *args: False
+        path = r'c:\tools\vscode\code.exe'
+        scanner, threads, updated = threading.current_thread(), [], threading.Event()
+        def isfile(p):
+            threads.append(threading.current_thread())
+            return p == path
+        result.on_update = updated.set
+        try:
+            with patch.object(catalogue.os.path, 'isfile', side_effect=isfile):
+                self.assertIsNone(result.application('exe:' + path))
+                self.assertIsNone(result.application('exe:' + path))
+                self.assertTrue(updated.wait(5))
+                self.assertEqual(result.application('exe:' + path).executable, path)
+        finally:
+            result.close()
+        self.assertEqual(len(threads), 1)
+        self.assertIsNot(threads[0], scanner)
+
     def test_uninstallers_documents_and_links_are_skipped(self):
         apps = self.discover([
             {'name': 'Uninstall Foo', 'aumid': '', 'executable': r'C:\Foo\unins000.exe'},

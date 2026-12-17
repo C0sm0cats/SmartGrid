@@ -12,6 +12,7 @@ import re
 import struct
 import subprocess
 import threading
+import time
 from .api import DWORD, UINT, WORD, FILETIME, SHFILEINFO, ICONINFO, BITMAP, BITMAPINFOHEADER
 from smartgrid.core.models import ApplicationRef
 
@@ -21,6 +22,9 @@ def application_id(executable='', aumid=''):
     if aumid:
         return 'aumid:' + aumid.casefold()
     return 'exe:' + ntpath.normpath(executable).casefold() if executable else ''
+
+# Worker request: look for the file of an executable identity.
+_FIND = object()
 
 DOCUMENTS = ('.txt', '.pdf', '.chm', '.htm', '.html', '.url', '.rtf', '.md', '.ini', '.log', '.lnk')
 # Get-StartApps lists File Explorer under an AppID that is neither a path nor a
@@ -53,6 +57,10 @@ class AppCatalogue:
         self._described = set()
         self._describe_queue = queue.SimpleQueue()
         self._worker = None
+        # Executable identity -> when its file was last found missing.
+        self._missing = {}
+        # Executable identities whose file the worker is looking for.
+        self._finding = set()
 
     @staticmethod
     def explorer_path():
@@ -71,7 +79,60 @@ class AppCatalogue:
             if target is not None:
                 # A name, an icon and a launch target; not an installed app.
                 return ApplicationRef(app_id, target.name, target.executable, '', target.icon_path, False)
+            return self._executable_application(app_id)
         return app
+
+    def resolve(self, app_id):
+        """application(), with the file of an executable identity looked for
+        now: for an explicit action (a layout applied), never inside a scan."""
+        return self.application(app_id) or self._executable_application(app_id, wait=True)
+
+    def _executable_application(self, app_id, wait=False):
+        """Ref of an executable identity in no Start menu and not running (a
+        portable app pinned before a restart), while its file exists.
+
+        In background mode the file is looked for on the worker (an executable
+        on a dead share would hold the window scan): None until it is found,
+        then on_update. wait: looked for now, a recent miss included."""
+        executable = app_id[4:] if app_id.startswith('exe:') else ''
+        if not executable.endswith(('.exe', '.com')):
+            return None
+        # A missing file (an unplugged drive, a share) is looked for again a
+        # minute later by the scans; by an action, unless it was just looked for
+        # (outside the controller lock, before the action took it).
+        missed = time.monotonic() - self._missing.get(app_id, float('-inf'))
+        if missed < (2 if wait else 60):
+            return None
+        if not wait:
+            if self.background:
+                with self._describe_lock:
+                    if app_id in self._finding:
+                        return None
+                    self._finding.add(app_id)
+                self._enqueue((_FIND, app_id))
+                return None
+        self._find(app_id)
+        return self.apps.get(app_id)
+
+    def _find(self, app_id):
+        """Store the ref of an executable identity whose file exists. True when added."""
+        executable = app_id[4:]
+        try:
+            present = os.path.isfile(executable)
+        except (OSError, ValueError):
+            present = False
+        with self._describe_lock:
+            self._finding.discard(app_id)
+            if not present:
+                self._missing[app_id] = time.monotonic()
+                return False
+            self._missing.pop(app_id, None)
+            if app_id in self.apps:
+                return False
+            stem = ntpath.splitext(ntpath.basename(executable))[0]
+            self.apps[app_id] = ApplicationRef(app_id, stem, executable)
+        self._request_description(app_id, 0, executable, '')
+        return True
 
     def process_identity(self, pid):
         handle = self.api.OpenProcess(0x1000, False, pid)
@@ -120,13 +181,18 @@ class AppCatalogue:
             if identifier in self._described:
                 return
             self._described.add(identifier)
-            if self.background:
-                self._describe_queue.put((identifier, pid, executable, aumid))
-                if self._worker is None or not self._worker.is_alive():
-                    self._worker = threading.Thread(target=self._describe_loop, name='SmartGrid app names', daemon=True)
-                    self._worker.start()
-                return
-        self._describe(identifier, pid, executable, aumid)
+        if self.background:
+            self._enqueue((identifier, pid, executable, aumid))
+        else:
+            self._describe(identifier, pid, executable, aumid)
+
+    def _enqueue(self, request):
+        """Hand a request to the worker thread, started when needed."""
+        with self._describe_lock:
+            self._describe_queue.put(request)
+            if self._worker is None or not self._worker.is_alive():
+                self._worker = threading.Thread(target=self._describe_loop, name='SmartGrid app names', daemon=True)
+                self._worker.start()
 
     def _describe_loop(self):
         # The shell calls need COM on this thread (STA), for its whole life.
@@ -142,7 +208,10 @@ class AppCatalogue:
                 if request is None:
                     return
                 try:
-                    changed |= self._describe(*request)
+                    if request[0] is _FIND:
+                        changed |= self._find(request[1])
+                    else:
+                        changed |= self._describe(*request)
                 except Exception:
                     log.exception('Application %s could not be described', request[0])
                 # One wake-up for a burst (a first scan asks for every application).

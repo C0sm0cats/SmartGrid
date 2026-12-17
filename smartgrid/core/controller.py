@@ -658,11 +658,11 @@ class Controller:
         aliases = getattr(self.backend, 'app_aliases', None)
         self.app_aliases = dict(aliases()) if aliases else {}
         wanted = {w.app_id for w in self.windows}
-        if self.app_aliases:
-            # A former identity still in an arrangement keeps a name, an icon
-            # and a launch target.
-            wanted |= {a.app_id for p in (*self.profiles.values(), *(d.profile for d in self.drafts.values()))
-                       for a in p.assignments if a and a.app_id in self.app_aliases}
+        # A former identity, or an executable in no Start menu (a portable app
+        # not running since a restart), still in an arrangement keeps a name,
+        # an icon and a launch target.
+        wanted |= {a.app_id for p in (*self.profiles.values(), *(d.profile for d in self.drafts.values()), *self.templates)
+                   for a in p.assignments if a and (a.app_id in self.app_aliases or a.app_id.startswith('exe:'))}
         apps = None
         for app_id in sorted(wanted):
             current = known.get(app_id)
@@ -679,6 +679,28 @@ class Controller:
         # A new list: the caches keyed on the list identity are rebuilt.
         self.apps = list(apps.values())
         return True
+
+    def _look_for_apps(self, app_ids):
+        """Before an action takes the lock: the files of the portable
+        executables it may launch are looked for here, so that one on a dead
+        share never holds the scans (the action then finds the result)."""
+        resolve = getattr(self.backend, 'resolve_application', None)
+        if resolve is None:
+            return
+        known = {a.id for a in self.apps}
+        for app_id in dict.fromkeys(app_ids):
+            if app_id.startswith('exe:') and app_id not in known:
+                resolve(app_id)
+
+    def _resolve_app(self, app_id):
+        """An application missing from self.apps, looked for now (a portable
+        executable the scan has not found yet), added to self.apps."""
+        resolve = getattr(self.backend, 'resolve_application', None)
+        app = resolve(app_id) if resolve else None
+        if app is not None:
+            # A new list: the caches keyed on the list identity are rebuilt.
+            self.apps = [a for a in self.apps if a.id != app.id] + [app]
+        return app
 
     def refresh(self, auto=True):
         with self._lock:
@@ -2050,7 +2072,7 @@ class Controller:
                 if launch_missing and launch_only in (None, index) and key not in self._pending:
                     if self._use_waiting(waiting, key, assignment):
                         continue
-                    app = next((a for a in self.apps if a.id == assignment.app_id), None)
+                    app = next((a for a in self.apps if a.id == assignment.app_id), None) or self._resolve_app(assignment.app_id)
                     if app is None:
                         result.unavailable.append(assignment.app_id)
                         if assignment.pinned:
@@ -2527,6 +2549,7 @@ class Controller:
 
     def restore_profile(self, profile):
         """Restore a saved or edited template with the same reuse/open/hide policy."""
+        self._look_for_apps(a.app_id for a in profile.assignments if a)
         with self._lock:
             self._require_desktop()
             self.refresh(auto=False)
@@ -3637,6 +3660,11 @@ class Controller:
                    (w.display_id != display_id or w.ref.hwnd in other_spaces) for w in self.windows)
 
     def activate_reserved(self, display_id, space, index):
+        with self._lock:
+            assignments = self.profile(display_id, space).assignments
+            assignment = assignments[index] if index < len(assignments) else None
+        if assignment is not None:
+            self._look_for_apps([assignment.app_id])
         with self._lock:
             self._require_desktop()
             profile = self.profile(display_id, space)

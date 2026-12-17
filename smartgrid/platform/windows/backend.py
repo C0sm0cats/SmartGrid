@@ -387,6 +387,11 @@ class WindowsBackend:
         # A copy: the catalogue completes its refs from another thread.
         return None if app is None else replace(app)
 
+    def resolve_application(self, app_id):
+        """application(), with the file of a portable executable looked for now."""
+        app = self.catalogue.resolve(app_id)
+        return None if app is None else replace(app)
+
     def app_aliases(self):
         """Former identity -> identity of the same application."""
         return self.catalogue.aliases()
