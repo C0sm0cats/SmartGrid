@@ -19,7 +19,8 @@ from .reconcile import compact_assignments
 from .exclusions import SMALL_WINDOW, excluded_app, excluded_window, overlay_words
 from .history import History
 from .commands import ApplyResult
-from smartgrid.storage.archive import export_archive, import_archive
+from smartgrid.storage.archive import export_archive, replace_archive
+from smartgrid.storage.repository import durable_template
 
 log = logging.getLogger(__name__)
 # Smallest tile a linked resize leaves when windows are forced into their tiles.
@@ -3778,22 +3779,40 @@ class Controller:
                 else:
                     self.hotkey_conflicts = self._hotkeys.register(DEFAULT_HOTKEYS | self.settings.hotkeys)
 
+    IMPORT_FAILED = "Import failed, nothing was changed."
+
     def export_archive(self, path):
-        export_archive(path, self.templates, self.profiles, self.repository.variants)
+        with self._lock:
+            if not self.templates:
+                raise ValueError("There is no named layout to export.")
+            export_archive(path, self.templates)
+
+    def preview_import(self, path):
+        """What importing would do, without changing anything: the archive's
+        layouts replace the whole list once apply_import confirms it."""
+        with self._lock:
+            try:
+                preview = replace_archive(path, self.templates)
+            except Exception as exc:
+                raise ValueError(f"{self.IMPORT_FAILED} {exc}") from None
+            preview["snapshot"] = [durable_template(t) for t in self.templates]
+            return preview
+
+    def apply_import(self, preview):
+        with self._lock:
+            if [durable_template(t) for t in self.templates] != preview["snapshot"]:
+                raise ValueError(f"{self.IMPORT_FAILED} The layouts changed while the import waited for confirmation.")
+            self.templates = deepcopy(preview["templates"])
+            # Restoring a layout deleted before the import would bring it back.
+            self._deleted_template = None
+            self._save()
+            self.status = f"Imported {len(self.templates)} layouts"
+            self._notify()
+            return preview
 
     def import_archive(self, path):
-        with self._lock:
-            result = import_archive(path, self.templates, self.profiles, self.repository.variants)
-            self.templates, self.profiles = result["templates"], result["profiles"]
-            self.repository.variants = result["variants"]
-            if result["profiles_added"]:
-                # Undo and redo put back the profiles of their snapshots, which
-                # would remove the imported ones.
-                self.history.clear()
-            self._save()
-            self.status = f"Imported {result['added']} layouts and {result['profiles_added']} profiles"
-            self._notify()
-            return result
+        """Replace the layouts with the archive's, without confirmation."""
+        return self.apply_import(self.preview_import(path))
 
     def handle_action(self, action):
         if action in ("studio", "quick_switcher", "preferences", "quit"):

@@ -5,7 +5,7 @@ from PySide6.QtCore import Qt,QTimer,QSignalBlocker,QSize
 from PySide6.QtGui import QColor,QKeySequence,QFont,QFontMetrics
 from PySide6.QtWidgets import (QDialog,QWidget,QVBoxLayout,QHBoxLayout,QFormLayout,QLabel,QPushButton,
     QTabWidget,QScrollArea,QComboBox,QSpinBox,QDoubleSpinBox,QCheckBox,QColorDialog,QKeySequenceEdit,
-    QPlainTextEdit,QGroupBox,QFileDialog,QLineEdit,QTreeWidget,QTreeWidgetItem,QListWidget,QListWidgetItem,QApplication)
+    QPlainTextEdit,QGroupBox,QFileDialog,QLineEdit,QTreeWidget,QTreeWidgetItem,QListWidget,QListWidgetItem,QApplication,QMessageBox)
 from smartgrid.core.models import Settings,app_display_name
 from smartgrid.core.window_actions import (ACTION_POSITIONS,REMOTE_HANDLE_COLOR,matching_rules,rule_value,
     set_rule,valid_color)
@@ -119,11 +119,11 @@ class Preferences(QDialog):
         self._spin(self.animation_group,'animation_duration','Animation duration',40,500,
             subtitle='Base duration in milliseconds; longer transitions scale proportionally')
         self._combo(self.animation_group,'animation_curve','Animation curve',[('ease-out','Ease out'),('linear','Linear'),('ease-in-out','Ease in and out'),('spring','Spring')])
-        archive=self._group(main,'Back up and share','Export named layouts and per-space profiles to a JSON file. Import adds new items without replacing your existing ones.')
+        archive=self._group(main,'Back up and share','Export your named layouts to a JSON file. Importing one replaces all your layouts with those of the file.')
         self.export_button=QPushButton('Export…');self.export_button.clicked.connect(self.export_archive)
         self.import_button=QPushButton('Import…');self.import_button.clicked.connect(self.import_archive)
-        archive.addRow(self._title('Export layouts and profiles','Save a portable SmartGrid JSON file'),self.export_button)
-        archive.addRow(self._title('Import layouts and profiles','Add layouts; keep existing profiles when their space already exists'),self.import_button)
+        archive.addRow(self._title('Export layouts','Save a portable SmartGrid JSON file'),self.export_button)
+        archive.addRow(self._title('Import layouts','Replace your layouts with those of the file; asks first if any would be lost'),self.import_button)
         shortcuts=self._group(main,'Keyboard shortcuts','Record a combination or use the pencil to edit it. Clear it to disable.')
         mapping=DEFAULT_HOTKEYS|self.settings.hotkeys
         for action in [a for a in HOTKEY_LABELS if a in DEFAULT_HOTKEYS]:
@@ -717,11 +717,31 @@ class Preferences(QDialog):
 
     def export_archive(self):
         path,_=QFileDialog.getSaveFileName(self,'Export SmartGrid layouts','smartgrid-layouts.json','JSON files (*.json)')
-        if path: self.bridge.submit('export_archive',path,message='Layouts and profiles exported')
+        if path: self.bridge.submit('export_archive',path,message='Layouts exported')
 
     def import_archive(self):
         path,_=QFileDialog.getOpenFileName(self,'Import SmartGrid layouts','','JSON files (*.json)')
-        if path: self.bridge.submit('import_archive',path)
+        if path: self.bridge.submit('preview_import',path,on_success=self._confirm_import)
+
+    def _confirm_import(self,preview):
+        if preview['identical']:
+            return QMessageBox.information(self,'Import layouts','Nothing to import: your layouts are already those of the file.')
+        if preview['deleted'] or preview['changed']:
+            def names(values):
+                shown=', '.join(values[:10])
+                return shown+(f' and {len(values)-10} more' if len(values)>10 else '')
+            lines=[f'Deleted: {names(preview["deleted"])}' if preview['deleted'] else '',
+                   f'Changed: {names(preview["changed"])}' if preview['changed'] else '']
+            box=QMessageBox(QMessageBox.Icon.Warning,'Replace your layouts?',
+                'Importing replaces all your layouts with those of the file.\n\n'+'\n'.join(x for x in lines if x),
+                QMessageBox.StandardButton.Cancel,self)
+            replace=box.addButton('Replace',QMessageBox.ButtonRole.DestructiveRole)
+            box.setDefaultButton(QMessageBox.StandardButton.Cancel)
+            self._import_box=box
+            box.exec()
+            self._import_box=None
+            if box.clickedButton() is not replace: return
+        self.bridge.submit('apply_import',preview,message='Layouts imported')
 
     def closeEvent(self,event):
         if self.save_timer.isActive():

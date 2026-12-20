@@ -4385,54 +4385,93 @@ class SettingsAndHistoryTests(unittest.TestCase):
         backend.remove_window(1);controller.refresh()
         self.assertEqual(self.occupants(controller),[2,3,4])
 
-    def archive(self, templates=(), profiles=()):
+    def archive(self, templates=(), profiles=(), raw=None):
         path=Path(self.temporary.name)/'archive.json'
         path.write_text(json.dumps({'format':'smartgrid-layouts','version':1,
-            'templates':[asdict(t) for t in templates],'profiles':[asdict(p) for p in profiles]}))
+            'templates':raw if raw is not None else [asdict(t) for t in templates],'profiles':[asdict(p) for p in profiles]}))
         return path
 
-    def test_undo_after_an_import_keeps_the_imported_profiles(self):
+    def test_export_holds_only_the_named_layouts(self):
+        controller,backend=self.make([record(1)])
+        backup=Path(self.temporary.name)/'backup.json'
+        with self.assertRaises(ValueError):
+            controller.export_archive(backup)
+        self.assertFalse(backup.exists())
+        controller.save_profile_template('Work',SpaceProfile('d1',0,'2x2',assignments=[Assignment('app',1)]))
+        controller.profile('d1',0).assignments=[Assignment('app',1)]
+        controller.repository.variants={'x':{'display_id':'d1','space':0}}
+        controller.export_archive(backup)
+        data=json.loads(backup.read_text())
+        self.assertEqual(set(data),{'format','version','templates'})
+        self.assertEqual([t['name'] for t in data['templates']],['Work'])
+        self.assertIsNone(data['templates'][0]['assignments'][0]['window_id'])
+
+    def test_import_replaces_the_layouts_with_the_same_ids_and_order(self):
+        controller,backend=self.make([record(1)])
+        controller.templates=[LayoutTemplate('a','A','2x2'),LayoutTemplate('b','B','3x2'),LayoutTemplate('c','C','2x2')]
+        controller.profile('d1',0).assignments=[Assignment('app')]
+        profiles=deepcopy(controller.profiles)
+        controller.delete_template('c')
+        incoming=[LayoutTemplate('z','Z','custom',[Tile('one',0,0,1,1)]),LayoutTemplate('a','A renamed','2x2'),LayoutTemplate('b','B','3x2')]
+        preview=controller.preview_import(self.archive(incoming,[SpaceProfile('d9',4,'2x2')]))
+        self.assertEqual((preview['deleted'],preview['changed'],preview['identical']),([],['A'],False))
+        controller.apply_import(preview)
+        self.assertEqual([(t.id,t.name) for t in controller.templates],[('z','Z'),('a','A renamed'),('b','B')])
+        self.assertEqual(controller.profiles,profiles)
+        # The layout deleted before the import does not come back.
+        controller.undo_delete_template()
+        self.assertEqual(len(controller.templates),3)
+        self.assertEqual([t.id for t in Repository(self.temporary.name).load_layouts()[0]],['z','a','b'])
+        again=controller.preview_import(self.archive(incoming[1:]))
+        self.assertEqual((again['deleted'],again['changed'],again['identical']),(['Z'],[],False))
+        same=Path(self.temporary.name)/'same.json'
+        controller.export_archive(same)
+        self.assertTrue(controller.preview_import(same)['identical'])
+
+    def test_import_of_an_old_archive_ignores_its_profiles(self):
+        controller,backend=self.make([record(1)])
+        path=Path(self.temporary.name)/'old.json'
+        path.write_text(json.dumps({'format':'smartgrid-layouts','version':1,
+            'templates':[asdict(LayoutTemplate('one','One','2x2'))],
+            'profiles':[{'bad':True}],'variants':'broken'}))
+        profiles=deepcopy(controller.profiles)
+        controller.import_archive(path)
+        self.assertEqual([t.name for t in controller.templates],['One'])
+        self.assertEqual(controller.profiles,profiles)
+
+    def test_refused_imports_change_nothing(self):
+        controller,backend=self.make([record(1)])
+        controller.templates=[LayoutTemplate('a','A')]
+        before=deepcopy(controller.templates)
+        cases={'empty':[],'duplicate':[asdict(LayoutTemplate('x','Same')),asdict(LayoutTemplate('y','same'))],
+               'invalid':[{'id':'bad','name':'Bad','preset':'custom','tiles':[]}],'nameless':[asdict(LayoutTemplate('n',''))]}
+        for case,raw in cases.items():
+            with self.subTest(case=case):
+                with self.assertRaises(ValueError) as error:
+                    controller.import_archive(self.archive(raw=raw))
+                self.assertTrue(str(error.exception).startswith('Import failed, nothing was changed.'))
+                self.assertEqual(controller.templates,before)
+        # Two layouts sharing an id in the file are both kept.
+        controller.import_archive(self.archive([LayoutTemplate('x','One'),LayoutTemplate('x','Two')]))
+        self.assertEqual(len({t.id for t in controller.templates}),2)
+
+    def test_import_is_abandoned_when_the_layouts_changed_meanwhile(self):
+        controller,backend=self.make([record(1)])
+        controller.templates=[LayoutTemplate('a','A')]
+        preview=controller.preview_import(self.archive([LayoutTemplate('b','B')]))
+        controller.delete_template('a')
+        with self.assertRaises(ValueError) as error:
+            controller.apply_import(preview)
+        self.assertIn('nothing was changed',str(error.exception))
+        self.assertEqual(controller.templates,[])
+
+    def test_undo_history_survives_an_import(self):
         controller,backend=self.make([record(1),record(2)])
         controller.start()
         backend.windows[2]=replace(backend.windows[2],rect=Rect(5,5,300,300))
         controller.arrange('d1')
+        controller.import_archive(self.archive([LayoutTemplate('one','One','2x2')]))
         self.assertTrue(controller.history.can_undo)
-        imported=SpaceProfile('d1',2,'2x2',assignments=[Assignment('app')])
-        report=controller.import_archive(self.archive(profiles=[imported]))
-        self.assertEqual(report['profiles_added'],1)
-        controller.undo()
-        self.assertEqual(controller.profiles[('d1',2)].preset,'2x2')
-        self.assertEqual(Repository(self.temporary.name).load_layouts()[1][('d1',2)].preset,'2x2')
-        # Layouts alone change nothing Undo puts back: the history is kept.
-        controller.arrange('d1');backend.windows[2]=replace(backend.windows[2],rect=Rect(5,5,300,300));controller.arrange('d1')
-        controller.import_archive(self.archive(templates=[LayoutTemplate('one','One','2x2')]))
-        self.assertTrue(controller.history.can_undo)
-
-    def test_importing_the_same_backup_again_adds_no_copy(self):
-        controller,backend=self.make([record(1)])
-        controller.save_profile_template('Work',SpaceProfile('d1',0,'2x2',assignments=[Assignment('app')]))
-        backup=Path(self.temporary.name)/'backup.json'
-        controller.export_archive(backup)
-        for _ in range(3):
-            report=controller.import_archive(backup)
-            self.assertEqual((report['added'],report['skipped']),(0,1))
-        self.assertEqual([t.name for t in controller.templates],['Work'])
-        # The same name with other content is renamed once, then recognized
-        # under the name and the id the first import gave it.
-        other=self.archive(templates=[LayoutTemplate(controller.templates[0].id,'work','3x2')])
-        self.assertEqual(controller.import_archive(other)['added'],1)
-        for _ in range(2):
-            self.assertEqual(controller.import_archive(other)['added'],0)
-        self.assertEqual([t.name for t in controller.templates],['Work','work (imported)'])
-        self.assertEqual(len({t.id for t in controller.templates}),2)
-        # A long name is shortened for its suffix and still recognized.
-        long=self.archive(templates=[LayoutTemplate('long','N'*60,'2x2'),LayoutTemplate('long2','n'*60,'3x2')])
-        self.assertEqual(controller.import_archive(long)['added'],2)
-        self.assertEqual(controller.import_archive(long)['added'],0)
-        self.assertTrue(all(len(t.name)<=60 for t in controller.templates))
-        # The same content under an unrelated name is another layout.
-        renamed=self.archive(templates=[LayoutTemplate('else','Reading','2x2',assignments=[Assignment('app')])])
-        self.assertEqual(controller.import_archive(renamed)['added'],1)
 
     def test_a_space_with_more_windows_than_tiles_is_saved_with_its_tiles(self):
         for preset,tiles,size in [('2x2',[],4),('custom',[Tile('one',0,0,.5,1),Tile('two',.5,0,.5,1)],2)]:

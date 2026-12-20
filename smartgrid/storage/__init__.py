@@ -1,1 +1,1 @@
-"""Versioned durable settings, profiles and additive archives."""
+"""Versioned durable settings, profiles and layout archives."""

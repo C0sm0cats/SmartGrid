@@ -5,10 +5,11 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from PySide6.QtWidgets import QApplication
+from unittest import mock
+from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 from smartgrid.__main__ import demo_backend
 from smartgrid.core.controller import Controller
-from smartgrid.core.models import Assignment, SpaceProfile
+from smartgrid.core.models import Assignment, LayoutTemplate, SpaceProfile
 from smartgrid.core.geometry import valid_tiles
 from smartgrid.storage.repository import Repository
 from smartgrid.ui.bridge import bridge_for
@@ -59,6 +60,36 @@ class UITests(unittest.TestCase):
             time.sleep(.01)
         self.app.processEvents()
         self.assertEqual(bridge_for(self.controller).pending,0)
+
+    def test_import_asks_only_when_layouts_would_be_lost(self):
+        prefs=Preferences(self.controller);self.widgets.append(prefs)
+        backup=str(Path(self.temp.name)/'backup.json')
+        self.controller.templates=[LayoutTemplate('a','A','2x2')]
+        self.controller.export_archive(backup)
+        self.controller.templates=[LayoutTemplate('a','A','3x2'),LayoutTemplate('b','B')]
+        asked=[]
+        def answer(text):
+            def run(box):
+                asked.append(box.text())
+                next(b for b in box.buttons() if b.text()==text).click()
+            return run
+        with mock.patch.object(QFileDialog,'getOpenFileName',return_value=(backup,'')):
+            with mock.patch.object(QMessageBox,'exec',answer('Cancel')):
+                prefs.import_archive();self.settle()
+            self.assertEqual([t.name for t in self.controller.templates],['A','B'])
+            self.assertIn('Deleted: B',asked[0]);self.assertIn('Changed: A',asked[0])
+            with mock.patch.object(QMessageBox,'exec',answer('Replace')):
+                prefs.import_archive();self.settle()
+            self.assertEqual([(t.name,t.preset) for t in self.controller.templates],[('A','2x2')])
+            with mock.patch.object(QMessageBox,'information') as information:
+                prefs.import_archive();self.settle()
+            self.assertIn('Nothing to import',information.call_args[0][2])
+            # Nothing lost: no question.
+            self.controller.templates=[]
+            with mock.patch.object(QMessageBox,'exec',side_effect=AssertionError):
+                prefs.import_archive();self.settle()
+            self.assertEqual([t.name for t in self.controller.templates],['A'])
+        self.assertEqual(len(asked),2)
 
     def test_preferences_apply_immediately_reset_and_flush_on_escape(self):
         prefs=Preferences(self.controller);self.widgets.append(prefs)
