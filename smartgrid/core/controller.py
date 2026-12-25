@@ -2494,9 +2494,14 @@ class Controller:
                 if assignment:
                     assignment.window_id = None
             # A space holding more windows than its tiles is arranged with the
-            # Auto fallback: only the windows of the tiles belong to the layout.
+            # Auto fallback: the layout saved is the grid shown, with every window.
             tiles = capacity(template.preset, template.tiles)
-            if tiles:
+            used = len(template.assignments)
+            while used and template.assignments[used - 1] is None:
+                used -= 1
+            if tiles and used > tiles:
+                template.preset, template.tiles = auto_preset(used), []
+            elif tiles:
                 del template.assignments[tiles:]
             LayoutTemplate.from_dict(asdict(template))
             self.templates = [t for t in self.templates if t.id != template.id] + [template]

@@ -1744,6 +1744,18 @@ class ControllerReviewTests(unittest.TestCase):
         self.assertEqual(template.tiles,profile.resize_tiles)
         self.assertIsNone(template.assignments[0].window_id)
 
+    def test_template_of_a_space_holding_more_windows_than_its_tiles_is_the_grid_shown(self):
+        controller,backend=self.make([record(1)])
+        tiles=[Tile(f't{i}',(i%4)/4,(i//4)/4,.25,.25) for i in range(16)]
+        profile=SpaceProfile('d1',0,preset='custom',tiles=tiles,
+            assignments=[Assignment(f'app{i}',None,i<15) for i in range(21)]+[None]*4)
+        template=controller.save_profile_template('All25',profile)
+        self.assertEqual((template.preset,template.tiles),('5x5',[]))
+        self.assertEqual([a.app_id for a in template.assignments if a],[f'app{i}' for i in range(21)])
+        self.assertEqual(sum(a.pinned for a in template.assignments if a),15)
+        fitting=SpaceProfile('d1',0,preset='custom',tiles=tiles,assignments=[Assignment('app')]+[None]*20)
+        self.assertEqual(controller.save_profile_template('Fits',fitting).preset,'custom')
+
     def test_activation_tiles_maximized_windows_and_other_open_apps(self):
         controller,backend=self.make([record(1,state='maximized'),record(2,app='other')])
         original=deepcopy(backend.windows)
@@ -4473,7 +4485,7 @@ class SettingsAndHistoryTests(unittest.TestCase):
         controller.import_archive(self.archive([LayoutTemplate('one','One','2x2')]))
         self.assertTrue(controller.history.can_undo)
 
-    def test_a_space_with_more_windows_than_tiles_is_saved_with_its_tiles(self):
+    def test_a_space_with_more_windows_than_tiles_is_saved_as_the_grid_shown(self):
         for preset,tiles,size in [('2x2',[],4),('custom',[Tile('one',0,0,.5,1),Tile('two',.5,0,.5,1)],2)]:
             with self.subTest(preset=preset):
                 controller,backend=self.make([record(i,f'app{i}') for i in range(1,7)])
@@ -4481,8 +4493,8 @@ class SettingsAndHistoryTests(unittest.TestCase):
                 controller.start()
                 self.assertEqual(len(controller.profile('d1',0).assignments),6)
                 template=controller.save_template(f'Saved {preset}','d1',0)
-                self.assertEqual([a.app_id for a in template.assignments],[f'app{i}' for i in range(1,size+1)])
-                self.assertEqual((template.preset,template.tiles),(preset,tiles))
+                self.assertEqual([a.app_id for a in template.assignments],[f'app{i}' for i in range(1,7)])
+                self.assertEqual((template.preset,template.tiles),('3x2',[]))
                 reloaded=Repository(self.temporary.name)
                 self.assertIn(template.id,[t.id for t in reloaded.load_layouts()[0]]);self.assertFalse(reloaded.errors)
 
