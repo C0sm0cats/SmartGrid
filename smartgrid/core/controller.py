@@ -16,7 +16,7 @@ import uuid
 from .models import app_display_name, Assignment, Draft, LayoutTemplate, Settings, SpaceProfile, Tile, Rect
 from .geometry import capacity, resolve_layout, auto_preset, effective_layout, directional_neighbor, edge_neighbors, swap_neighbor, nearest_slot, valid_tiles, linked_resize
 from .reconcile import compact_assignments
-from .exclusions import SMALL_WINDOW, excluded_app, excluded_window, overlay_words
+from .exclusions import SMALL_WINDOW, TEAMS_NOTIFICATION, excluded_app, excluded_window, overlay_words
 from .history import History
 from .commands import ApplyResult
 from smartgrid.storage.archive import export_archive, replace_archive
@@ -491,8 +491,25 @@ class Controller:
         # again) must not rule it out.
         tiled = placed or self._assigned(window.ref.hwnd)
         width, height = (0, 10**6) if tiled else (window.rect.width, window.rect.height)
-        return bool(excluded_app(name, words) or
-                    excluded_window(window.title, window.app_id, width, height, words))
+        reason = excluded_window(window.title, window.app_id, width, height, words)
+        if reason == TEAMS_NOTIFICATION and self._fills_a_tile(window):
+            # Its link to the tile was lost (a layout restored, a restart) but
+            # it still stands in a tile of a dense grid: the main window.
+            reason = excluded_window(window.title, window.app_id, 0, 10**6, words)
+        return bool(excluded_app(name, words) or reason)
+
+    def _fills_a_tile(self, window):
+        """The window stands where a tile is: the one it was given, or one of
+        the space displayed on its display."""
+        if window.state != "normal":
+            return False
+        given = self._tile_rects.get(window.ref.hwnd)
+        if given and self._close(window.rect, given[1], 8):
+            return True
+        profile = self.profiles.get((window.display_id, self.active_spaces.get(window.display_id, 0)))
+        if profile is None or not any(d.id == window.display_id for d in self.displays):
+            return False
+        return any(self._close(window.rect, rect, 8) for rect in self._profile_rects(profile))
 
     @staticmethod
     def _rule_name(app):

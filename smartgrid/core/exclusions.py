@@ -36,6 +36,7 @@ CLASSES = frozenset(name.casefold() for name in (
     'Microsoft.UI.Content.PopupWindowSiteBridge', 'NotepadShellExperienceHost', 'TRectangleCapture',
 ))
 TEAMS_TOAST = (520, 300)
+TEAMS_NOTIFICATION = 'Microsoft Teams notification'
 # Windows this small (either side, in pixels) are overlays or helpers, never tiled.
 SMALL_WINDOW = 180
 
@@ -93,7 +94,7 @@ def excluded_window(title, app_id='', width=0, height=0, words=TITLE_WORDS):
     # New Teams is a packaged app, identified by its AUMID rather than its executable.
     teams = executable == 'ms-teams.exe' or app_id.startswith('aumid:msteams_')
     if teams and (height < 200 or (width < TEAMS_TOAST[0] and height < TEAMS_TOAST[1])):
-        return 'Microsoft Teams notification'
+        return TEAMS_NOTIFICATION
     text = ' '.join((title or '').casefold().split())
     if not text:
         return ''

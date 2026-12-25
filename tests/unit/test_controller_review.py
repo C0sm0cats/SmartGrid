@@ -4674,6 +4674,30 @@ class ScreenWakeTests(unittest.TestCase):
             backend.windows[1]=replace(backend.windows[1],rect=Rect(0,0,366,268));controller.refresh()
             self.assertTrue(controller.always_floating(controller._window(1)))
 
+    def test_a_teams_window_standing_in_a_small_tile_without_its_link_is_no_notification(self):
+        for forget_tiles in (False,True):
+            with self.subTest(forget_tiles=forget_tiles),tempfile.TemporaryDirectory() as directory:
+                display=Display('d1','D',Rect(0,0,2560,1400),primary=True)
+                apps=[self.TEAMS]+[f'app{i}' for i in range(2,22)]
+                backend=FakeBackend([display],[record(i+1,app) for i,app in enumerate(apps)],[ApplicationRef(self.TEAMS,'Microsoft Teams')])
+                backend.auto_launch=False
+                controller=Controller(backend,Repository(directory))
+                controller.profiles[('d1',0)]=SpaceProfile('d1',0,assignments=[Assignment(app,i+1,i==0) for i,app in enumerate(apps)])
+                controller.start()
+                tile=backend.windows[1].rect
+                self.assertTrue(tile.width<520 and tile.height<300,tile)
+                # The link is lost; the window has not moved.
+                controller.profile('d1',0).assignments[0]=Assignment(self.TEAMS,None,True)
+                if forget_tiles: controller._tile_rects.clear()
+                self.assertFalse(controller.always_floating(controller._window(1)))
+                self.assertTrue(controller._has_open_window(self.TEAMS))
+                controller.arrange('d1')
+                self.assertEqual(controller.profile('d1',0).assignments[0].window_id,1)
+                self.assertEqual(backend.windows[1].rect,tile)
+                # A toast elsewhere on the screen is still left alone.
+                backend.windows[30]=replace(record(30,self.TEAMS),rect=Rect(2100,1050,366,268));controller.refresh()
+                self.assertTrue(controller.always_floating(controller._window(30)))
+
     def test_a_tiled_teams_window_shrunk_small_stays_in_the_grid_with_tiling_off(self):
         with tempfile.TemporaryDirectory() as directory:
             backend,controller=self.make(directory)
