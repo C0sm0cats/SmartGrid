@@ -165,6 +165,7 @@ class TileCard(QAbstractButton):
         label = 'Empty' if empty and not self.isEnabled() else self.app_name
         reserved = bool(self.assignment) and not self.window
         dense = h < 56 or (reserved and h < 100)
+        pinned = bool(self.assignment and self.assignment.pinned)
         if dense:
             # Horizontal row: number, icon, name.
             painter.setFont(self._font(10, QFont.Weight.ExtraBold)); painter.setPen(QColor('#8ce8c3'))
@@ -172,13 +173,19 @@ class TileCard(QAbstractButton):
             painter.drawText(QRect(x, 0, 24, h), Qt.AlignmentFlag.AlignVCenter, number); x += metrics.horizontalAdvance(number) + 6
             if self.assignment and h >= 30:
                 self.icon.paint(painter, QRect(x, (h - 16) // 2, 16, 16)); x += 21
+            # The row has no room for the PINNED caption: a pin mark stands for it.
+            right = 22 if pinned else 8
+            if pinned: self._paint_pin_mark(painter, w - 18, (h - 8) / 2)
             painter.setFont(self._font(10, QFont.Weight.Bold))
             painter.setPen(QColor('#83969e' if empty else '#dce9e5' if reserved else '#ecf4f2'))
-            painter.drawText(QRect(x, 0, w - x - 8, h), Qt.AlignmentFlag.AlignVCenter,
-                             painter.fontMetrics().elidedText(label, Qt.TextElideMode.ElideRight, max(10, w - x - 8)))
+            painter.drawText(QRect(x, 0, w - x - right, h), Qt.AlignmentFlag.AlignVCenter,
+                             painter.fontMetrics().elidedText(label, Qt.TextElideMode.ElideRight, max(10, w - x - right)))
             return
         compact = h < 130
         minimal = w < 120 or h < 88
+        if minimal and 'PINNED' in self.badges:
+            # The badge row is dropped here: the pin mark sits in the corner.
+            self._paint_pin_mark(painter, w - 18, 9)
         items = [('number', 14 if not compact else 13)]
         icon_size = 0
         if self.assignment and not self.preview_active and not minimal:
@@ -223,6 +230,15 @@ class TileCard(QAbstractButton):
             elif kind == 'badges':
                 self._paint_badges(painter, badges, y, w)
             y += size + spacing
+
+    PIN_MARK = '#57e389'
+
+    def _paint_pin_mark(self, painter, x, y):
+        """Pinned dot of the legend, for a tile too small for the PINNED badge."""
+        painter.save()
+        painter.setPen(Qt.PenStyle.NoPen); painter.setBrush(QColor(self.PIN_MARK))
+        painter.drawEllipse(QRectF(x, y, 8, 8))
+        painter.restore()
 
     def _paint_badges(self, painter, badges, y, width):
         painter.setFont(self._font(8, QFont.Weight.ExtraBold))

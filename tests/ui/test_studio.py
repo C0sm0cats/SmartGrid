@@ -1042,6 +1042,24 @@ class UITests(unittest.TestCase):
         finally:
             ui.timer.stop();ui.focus_frame.close();ui.window_actions.close();ui.tray.hide()
 
+    def test_pinned_tiles_of_a_dense_grid_keep_a_pin_mark(self):
+        from PySide6.QtGui import QColor
+        from smartgrid.ui.tile_view import TileCard
+        def marked(card):
+            image=card.grab().toImage();mark=QColor(TileCard.PIN_MARK).rgb()
+            return any(image.pixel(x,y)==mark for x in range(image.width()//2,image.width()) for y in range(image.height()))
+        studio=Studio(self.controller); self.widgets.append(studio)
+        studio.show();studio.resize(650,500)
+        self.controller.set_preset('demo-primary',0,'5x5')
+        for index in range(25):
+            self.controller.set_assignment('demo-primary',0,index,Assignment('editor',None,index!=24))
+        studio.refresh_from_controller();self.settle()
+        cards=studio.canvas.cards
+        self.assertEqual(len(cards),25)
+        self.assertLess(cards[0].height(),100)
+        for card in cards[:24]: self.assertTrue(marked(card),card.index)
+        self.assertFalse(marked(cards[24]))
+
     def test_pinned_cards_stay_readable_on_a_white_wallpaper(self):
         from PySide6.QtCore import QPoint
         from PySide6.QtGui import QColor,QImage,QPainter
